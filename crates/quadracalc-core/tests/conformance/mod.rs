@@ -26,7 +26,7 @@
 //! drive yet when this file was first written.
 
 use quadraui::testing::{ConformanceDriver, DriverInput};
-use quadraui::{Key, Modifiers, NamedKey, UiEvent};
+use quadraui::{Key, Modifiers, MouseButton, NamedKey, UiEvent};
 
 /// Commit a formula through the real in-cell editor and see its dependent
 /// recalculate on screen in the same frame — `tests/editing.rs`'s own
@@ -311,7 +311,7 @@ pub fn open_formulas_menu_opens_function_picker<D: ConformanceDriver>(d: &mut D)
 /// dropdown — open Home, confirm a group label (not one of its nested
 /// items) is what's on screen first, open that group's submenu and
 /// confirm a nested item is now visible, then switch to the Clipboard
-/// group and confirm its accelerator hint renders. `MenuSystem`'s submenu
+/// group and confirm its accelerator hint renders. `AppMenu`'s submenu
 /// state machine is backend-neutral (same as [`open_menu_and_quit`]'s
 /// dispatch), so this runs against every driver, not just `TuiDriver`.
 /// Needs a blank `CalcApp::new()` as its fixture.
@@ -358,7 +358,7 @@ pub fn home_menu_has_grouped_submenus_with_shortcut_hints<D: ConformanceDriver>(
 
 /// Clicking the menu's "Save" item on a workbook with no backing file
 /// should surface `CalcApp::save`'s own "nothing to save to yet" error,
-/// not silently succeed. `MenuEvent::Activated`'s dispatch special-cases
+/// not silently succeed. `AppMenuEvent::Activated`'s dispatch special-cases
 /// `file.save` to call `CalcApp::save` the same way Ctrl+S's keyboard
 /// dispatch does; a bare `execute("file.save", {})` instead would hit
 /// the engine's `UiRequest::Dialog("saveAs", ...)` fallback, return `Ok`,
@@ -377,5 +377,451 @@ pub fn menu_save_with_no_file_shows_the_save_error<D: ConformanceDriver>(d: &mut
         d.screen_has("nothing to save"),
         "activating Save through the menu with no backing file should show \
          `CalcApp::save`'s own error in the status bar, not succeed silently"
+    );
+}
+
+/// Ctrl+Shift+P — the palette chord with the same modifiers on every
+/// backend (`CalcApp::handle` accepts Ctrl or Cmd).
+fn ctrl_shift_p() -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Char('P'),
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    }
+}
+
+/// Open the Number Format picker from the palette and *click* one of
+/// its choices — the picker's mouse path, which hit-tests the click
+/// against `quadraui::MessageDialog`'s own layout of the dialog it
+/// painted. The keyboard path has TUI coverage in `tests/format_cells.rs`;
+/// the click has to land on the right button on a pixel backend too,
+/// where button widths come from real text measurement. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn click_a_format_picker_choice<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("1234");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // commits A1, moves to A2
+    ConformanceDriver::press_named(d, NamedKey::Up); // back to A1
+
+    d.dispatch(ctrl_shift_p());
+    d.type_text("number format");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("Currency, no decimals"),
+        "running Number Format from the palette should open its picker"
+    );
+
+    d.click_text("Currency, no decimals");
+    assert!(
+        !d.screen_has("Cancel"),
+        "clicking a choice should close the picker"
+    );
+    assert!(
+        d.screen_has("$1,234"),
+        "the clicked choice's currency format should apply to A1"
+    );
+}
+
+/// The palette chord pressed while a menu dropdown is open closes the
+/// dropdown and opens the palette, rather than leaving the dropdown
+/// open (and interactive again once the palette closes) underneath it.
+/// Needs a blank `CalcApp::new()` as its fixture.
+pub fn palette_chord_closes_an_open_menu<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.click_text("File");
+    assert!(
+        d.screen_has("Quit"),
+        "clicking File should open its dropdown"
+    );
+
+    d.dispatch(ctrl_shift_p());
+    assert!(
+        d.screen_has("Commands"),
+        "Ctrl+Shift+P should open the command palette even with a dropdown open"
+    );
+    assert!(
+        !d.screen_has("Quit"),
+        "opening the palette should close the File dropdown"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(
+        !d.screen_has("Quit"),
+        "closing the palette should not bring the dropdown back"
+    );
+}
+
+/// The centre of `needle`'s first painted occurrence, in the driver's
+/// own units — `ConformanceDriver` has `click_text` but no right-click or
+/// double-click counterpart, so those gestures are dispatched here at
+/// the point `click_text` would have clicked. Located within its text
+/// run proportionally, since a run can be wider than the needle.
+fn locate<D: ConformanceDriver>(d: &D, needle: &str) -> quadraui::Point {
+    let inventory = d.inventory();
+    let run = inventory
+        .text_runs()
+        .iter()
+        .find(|r| r.text.contains(needle))
+        .unwrap_or_else(|| panic!("{needle:?} is not painted"));
+    let chars = run.text.chars().count().max(1) as f32;
+    let before = run.text[..run.text.find(needle).unwrap()].chars().count() as f32;
+    let mid = before + needle.chars().count() as f32 / 2.0;
+    quadraui::Point::new(
+        run.bounds.x + run.bounds.width * mid / chars,
+        run.bounds.y + run.bounds.height / 2.0,
+    )
+}
+
+fn key_with(key: Key, modifiers: Modifiers) -> UiEvent {
+    UiEvent::KeyPressed {
+        key,
+        modifiers,
+        repeat: false,
+    }
+}
+
+/// Ctrl+F opens the find panel; typing a query jumps to the first match
+/// at or after the cursor and counts them, Enter steps to the next, and
+/// Escape closes the panel without quitting. Needs
+/// `CalcApp::with_sample()` as its fixture: the monthly table's
+/// "Over target?" column says "yes" in F16:F22.
+pub fn find_steps_through_matches<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    ConformanceDriver::ctrl_char(d, 'f');
+    d.type_text("yes");
+    assert!(
+        d.screen_has("1 of 7"),
+        "typing a query should count the matches and land on the first"
+    );
+    assert!(
+        d.screen_has("F16"),
+        "the cursor should jump to the first match, F16"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("2 of 7"),
+        "Enter should step to the next match"
+    );
+    assert!(d.screen_has("F17"), "the next match is F17");
+
+    d.dispatch(key_with(
+        Key::Named(NamedKey::Enter),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    ));
+    assert!(
+        d.screen_has("1 of 7"),
+        "Shift+Enter should step back to the previous match"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(!d.screen_has("of 7"), "Escape should close the find panel");
+    assert!(
+        !d.exited(),
+        "Escape in the find panel must not quit the app"
+    );
+}
+
+/// Ctrl+H opens find-and-replace; Ctrl+Enter in the replace field
+/// replaces every match through the engine's own `edit.replace`. Needs a
+/// blank `CalcApp::new()` as its fixture.
+pub fn replace_all_through_the_find_panel<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    // Short enough to fit an 8-wide default column unclipped.
+    for text in ["ab", "ab cd", "ef"] {
+        d.type_text(text);
+        ConformanceDriver::press_named(d, NamedKey::Enter);
+    }
+    ConformanceDriver::ctrl_char(d, 'h');
+    d.type_text("ab");
+    assert!(d.screen_has("of 2"), "two cells contain \"ab\"");
+    ConformanceDriver::press_named(d, NamedKey::Tab); // to the replace field
+    d.type_text("xy");
+    d.dispatch(key_with(
+        Key::Named(NamedKey::Enter),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    ));
+    assert!(
+        d.screen_has("Replaced 2"),
+        "replace-all should report how many cells it changed"
+    );
+    assert!(d.screen_has("xy cd"), "A2 should read \"xy cd\"");
+    assert!(d.screen_has("ef"), "a non-matching cell is left alone");
+    assert!(!d.screen_has("ab cd"), "A2's old text should be gone");
+}
+
+/// Replace All only rewrites cells the panel counted, and with the
+/// replace row showing the count is taken over what the user typed — the
+/// text `edit.replace` rewrites. Needs `CalcApp::with_sample()` as its
+/// fixture: B2 is a currency-formatted 1200.5 (shown "$1,200.50"), and
+/// "D2" appears only inside formulas (E2's `VLOOKUP(D2,…)` and others).
+pub fn replace_all_only_touches_counted_cells<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    // Find alone looks at what cells show: no cell shows "D2".
+    ConformanceDriver::ctrl_char(d, 'f');
+    d.type_text("D2");
+    assert!(d.screen_has("No results"), "no cell displays \"D2\"");
+    // With the replace row it looks at what was typed, and says so.
+    ConformanceDriver::ctrl_char(d, 'h');
+    assert!(
+        !d.screen_has("No results"),
+        "replace mode counts the formulas a replace would rewrite"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+
+    // "1200" is in B2's typed input but not in anything Find counts
+    // (its shown text has a thousands separator), so Replace All must
+    // leave it alone.
+    ConformanceDriver::ctrl_char(d, 'h');
+    d.type_text("1200");
+    assert!(d.screen_has("No results"));
+    ConformanceDriver::press_named(d, NamedKey::Tab);
+    d.type_text("9");
+    d.dispatch(key_with(
+        Key::Named(NamedKey::Enter),
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    ));
+    assert!(
+        !d.screen_has("Replaced"),
+        "nothing was counted, so nothing is replaced"
+    );
+    assert!(d.screen_has("$1,200.50"), "B2 must be unchanged");
+}
+
+/// Pointer gestures on the floating find panel stay with the panel: a
+/// double-click (two quick presses) or a right-click on it never reaches
+/// the grid cell underneath. Needs `CalcApp::with_sample()` as its
+/// fixture: "yes" first matches F16.
+pub fn find_panel_keeps_its_own_pointer_gestures<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    ConformanceDriver::ctrl_char(d, 'f');
+    d.type_text("yes");
+    assert!(d.screen_has("1 of 7") && d.screen_has("F16"));
+
+    // A pixel backend paints the count as one run; the TUI paints it
+    // word by word, the panel's "of" being the topmost one on screen.
+    let has_run = |d: &D, text: &str| {
+        d.inventory()
+            .text_runs()
+            .iter()
+            .any(|r| r.text.contains(text))
+    };
+    let on_panel = if has_run(d, "1 of 7") {
+        locate(d, "1 of 7")
+    } else {
+        locate(d, "of")
+    };
+    d.dispatch(UiEvent::DoubleClick {
+        widget: None,
+        button: MouseButton::Left,
+        position: on_panel,
+    });
+    assert!(
+        d.screen_has("F16") && d.screen_has("FIND"),
+        "a double-click on the panel must not move the cursor or start an edit"
+    );
+    assert!(!d.screen_has("EDIT"), "no cell edit was opened");
+
+    d.dispatch(UiEvent::MouseDown {
+        widget: None,
+        button: quadraui::MouseButton::Right,
+        position: on_panel,
+        modifiers: Modifiers::default(),
+    });
+    assert!(
+        !d.screen_has("Insert Row"),
+        "a right-click on the panel must not open the grid's context menu"
+    );
+
+    // Typing still goes to the panel's query.
+    d.type_text("x");
+    assert!(d.screen_has("No results"), "\"yesx\" matches nothing");
+}
+
+/// While the find panel has the keyboard, an app shortcut it doesn't use
+/// itself still works: Ctrl+Z undoes the last edit. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn shortcuts_work_while_the_find_panel_has_the_keyboard<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    d.type_text("hello");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    ConformanceDriver::ctrl_char(d, 'f');
+    d.type_text("hel");
+    assert!(d.screen_has("1 of 1"));
+    ConformanceDriver::ctrl_char(d, 'z');
+    assert!(
+        !d.screen_has("hello"),
+        "Ctrl+Z should undo A1's entry with the panel focused"
+    );
+}
+
+/// Quitting takes Ctrl+Q (Cmd+Q): a bare `q` types into a cell and
+/// Escape never quits; with unsaved changes the first Ctrl+Q only warns
+/// and a second one in a row quits. Needs a blank `CalcApp::new()` as
+/// its fixture.
+pub fn ctrl_q_quits_and_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    d.type_text("quota");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(!d.exited(), "a bare q must not quit");
+    assert!(
+        d.screen_has("quota"),
+        "q starts a cell entry like any letter"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(!d.exited(), "Escape must not quit");
+
+    ConformanceDriver::ctrl_char(d, 'q');
+    assert!(!d.exited(), "unsaved changes: the first Ctrl+Q only warns");
+    assert!(d.screen_has("Unsaved changes"));
+    // Another key in between answers the warning with "no".
+    ConformanceDriver::press_named(d, NamedKey::Down);
+    ConformanceDriver::ctrl_char(d, 'q');
+    assert!(!d.exited(), "a key in between re-arms the warning");
+    assert!(d.screen_has("Unsaved changes"));
+    ConformanceDriver::ctrl_char(d, 'q');
+    assert!(d.exited(), "a second Ctrl+Q in a row quits");
+}
+
+/// File › Quit asks first with unsaved changes too, and a second File ›
+/// Quit (no key pressed, nothing changed) quits. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn menu_quit_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    d.click_text("File");
+    d.click_text("Quit");
+    assert!(!d.exited(), "unsaved changes: the first Quit only warns");
+    assert!(d.screen_has("Unsaved changes"));
+    d.click_text("File");
+    d.click_text("Quit");
+    assert!(d.exited(), "a second Quit quits");
+}
+
+/// With nothing unsaved, Ctrl+Q (Cmd+Q) quits at once. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn ctrl_q_quits_a_clean_workbook<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    ConformanceDriver::ctrl_char(d, 'q');
+    assert!(d.exited());
+}
+
+/// Right-clicking a cell opens the grid's context menu at the pointer;
+/// clicking "Clear Contents" clears the clicked cell through
+/// `edit.clearContents` and closes the menu. Shift+F10 opens the same
+/// menu from the keyboard, and Escape closes it. Needs
+/// `CalcApp::with_sample()` as its fixture.
+pub fn context_menu_clears_a_cell<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    let position = locate(d, "Hosting");
+    d.dispatch(UiEvent::MouseDown {
+        widget: None,
+        button: quadraui::MouseButton::Right,
+        position,
+        modifiers: Modifiers::default(),
+    });
+    assert!(
+        d.screen_has("Insert Row") && d.screen_has("Clear Contents"),
+        "right-click should open the grid's context menu"
+    );
+
+    d.click_text("Clear Contents");
+    assert!(
+        !d.screen_has("Insert Row"),
+        "activating an item should close the menu"
+    );
+    assert!(
+        !d.screen_has("Hosting"),
+        "Clear Contents should empty the right-clicked cell, A2"
+    );
+
+    d.dispatch(key_with(
+        Key::Named(NamedKey::F(10)),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    ));
+    assert!(
+        d.screen_has("Clear Contents"),
+        "Shift+F10 should open the context menu at the cursor"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(
+        !d.screen_has("Clear Contents"),
+        "Escape should close the context menu"
+    );
+    assert!(!d.exited(), "Escape in the context menu must not quit");
+}
+
+/// The mouse wheel scrolls the grid without moving the cursor, and
+/// scrolling back up brings the top rows back. Needs
+/// `CalcApp::with_sample()` as its fixture.
+pub fn wheel_scrolls_the_view_not_the_cursor<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    let over_the_grid = locate(d, "Hosting");
+    d.scroll_at("Hosting", -10);
+    assert!(
+        !d.screen_has("Hosting") && !d.screen_has("Domains"),
+        "scrolling down should move rows 2-3 off screen"
+    );
+    assert!(
+        d.screen_has("A1"),
+        "the wheel scrolls the view, not the cursor"
+    );
+
+    // Far more than the way back in any backend's wheel unit: the
+    // scroll stops at the top.
+    d.dispatch(UiEvent::Scroll {
+        widget: None,
+        delta: quadraui::ScrollDelta::new(0.0, 1.0e4),
+        position: over_the_grid,
+    });
+    assert!(
+        d.screen_has("Hosting"),
+        "scrolling back up should bring row 2 back"
+    );
+}
+
+/// One wheel notch scrolls three rows — not a screenful — whatever unit
+/// the backend reports the wheel in. Needs `CalcApp::with_sample()` as
+/// its fixture: rows 2-3 hold "Hosting"/"Domains", row 7 "Standard".
+///
+/// Only for drivers whose `scroll_at` sends what the real backend sends
+/// for a notch: TUI (cells) and macOS (points). `GtkDriver`/`WinDriver`
+/// send `lines × line_height` while the real GTK/Win32 backends report
+/// plain notches, so one `scroll_at` line there is many notches.
+pub fn one_wheel_notch_scrolls_three_rows<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.scroll_at("Hosting", -1);
+    assert!(
+        !d.screen_has("Hosting") && !d.screen_has("Domains"),
+        "one notch should scroll rows 1-3 off screen"
+    );
+    assert!(
+        d.screen_has("Standard"),
+        "one notch should stop well short of row 7"
+    );
+}
+
+/// Double-clicking a cell opens it for editing with the caret after its
+/// text, like F2. Needs `CalcApp::with_sample()` as its fixture.
+pub fn double_click_edits_in_place<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    let position = locate(d, "Domains");
+    d.dispatch(UiEvent::DoubleClick {
+        widget: None,
+        button: MouseButton::Left,
+        position,
+    });
+    d.type_text("!");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("Domains!"),
+        "double-click should edit A3 in place, keeping its text"
     );
 }

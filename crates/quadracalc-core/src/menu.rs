@@ -54,11 +54,21 @@ const TABS: &[(&str, &str)] = &[
 /// `Session::execute`.
 pub const QUIT: &str = "quadracalc.quit";
 
+/// Sentinel id for View › Banded Rows, the grid's zebra striping — an
+/// app setting with no catalog counterpart, toggled by
+/// `CalcApp::run_command_id`.
+pub const BANDED_ROWS: &str = "quadracalc.bandedRows";
+
 /// Build this frame's menu bar from `session`'s current classification
 /// (`palette::entries`) — the same enabled/disabled-with-reason logic
 /// the command palette already uses, so e.g. "Undo" greys out the
 /// moment there's nothing left to undo.
 pub fn menus(session: &Session) -> Vec<MenuDef> {
+    menus_for(session, true)
+}
+
+/// [`menus`], with View › Banded Rows checked when `banded_rows`.
+pub fn menus_for(session: &Session, banded_rows: bool) -> Vec<MenuDef> {
     let entries = palette::entries(session);
     let mut menus: Vec<MenuDef> = TABS
         .iter()
@@ -82,7 +92,17 @@ pub fn menus(session: &Session) -> Vec<MenuDef> {
         if !file.items.is_empty() {
             file.items.push(separator());
         }
-        file.items.push(action(QUIT, "Quit"));
+        let mut quit = action(QUIT, "Quit");
+        quit.key_equivalent = Some(accelerator(QUIT, KeyBinding::Quit));
+        file.items.push(quit);
+    }
+    if let Some(view) = menus.iter_mut().find(|m| m.id.as_str() == "menu:view") {
+        if !view.items.is_empty() {
+            view.items.push(separator());
+        }
+        let mut banded = action(BANDED_ROWS, "Banded Rows");
+        banded.checked = Some(banded_rows);
+        view.items.push(banded);
     }
     menus
 }
@@ -193,7 +213,7 @@ fn classified_action(e: &Entry) -> ContextMenuItem {
 /// macOS, though: `quadraui::macos::menu_bar_install` installs every
 /// leaf's `key_equivalent` as a *real* `NSMenu` key equivalent, so AppKit
 /// matches it before `handle` ever sees the keypress and delivers
-/// `MenuEvent::Activated` instead. `CalcApp::handle`'s own `Activated` arm
+/// `AppMenuEvent::Activated` instead. `CalcApp::handle`'s own `Activated` arm
 /// special-cases exactly the ids that need more than a bare `execute` —
 /// Copy, Cut, Paste, Save — the same way the keyboard dispatch does, so
 /// that reroute stays behaviourally equivalent.
@@ -220,6 +240,8 @@ fn shortcut_for(id: &str) -> Option<KeyBinding> {
         "edit.paste" => Some(KeyBinding::Paste),
         "edit.fillDown" => Some(KeyBinding::Literal("Ctrl+D".to_string())),
         "edit.fillRight" => Some(KeyBinding::Literal("Ctrl+R".to_string())),
+        "edit.find" => Some(KeyBinding::Find),
+        "edit.replace" => Some(KeyBinding::Literal("Ctrl+H".to_string())),
         _ => None,
     }
 }
@@ -234,8 +256,8 @@ fn action(id: &str, label: &str) -> ContextMenuItem {
 
 /// A submenu-parent item for one `Entry::group`. Needs its own `id` (a
 /// synthetic one, distinct from every catalog id) even though clicking it
-/// never reaches `CalcApp::handle` as `MenuEvent::Activated` — `quadraui`'s
-/// `MenuSystem` opens the nested popup instead — because
+/// never reaches `CalcApp::handle` as `AppMenuEvent::Activated` — `quadraui`'s
+/// `AppMenu` opens the nested popup instead — because
 /// `ContextMenuItem::is_separator` (and the TUI rasteriser's hit-testing)
 /// treats a `None` id as a non-interactive separator, which a submenu
 /// parent plainly isn't.
@@ -288,6 +310,11 @@ mod tests {
         assert_eq!(file.label, "&File");
         let last = file.items.last().unwrap();
         assert_eq!(last.id, Some(WidgetId::new(QUIT)));
+        assert_eq!(
+            last.key_equivalent.as_ref().map(|a| a.binding.clone()),
+            Some(KeyBinding::Quit),
+            "Quit shows the Ctrl+Q/Cmd+Q shortcut it has"
+        );
         let separator = &file.items[file.items.len() - 2];
         assert_eq!(separator.id, None);
     }
