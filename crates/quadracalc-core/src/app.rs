@@ -2578,20 +2578,6 @@ impl CalcApp {
                     return Some(Reaction::Redraw);
                 }
                 _ if !focused => return None,
-                // Ctrl/Cmd+Z (with or without Shift) is the workbook's
-                // undo even while the panel has the keyboard. The panel
-                // reads it as an edit of its own query but keeps no edit
-                // history to serve it, so it would swallow the chord and
-                // do nothing.
-                UiEvent::KeyPressed {
-                    key: Key::Char('z' | 'Z'),
-                    modifiers,
-                    ..
-                } if (modifiers.ctrl || modifiers.cmd)
-                    && !(modifiers.ctrl && modifiers.alt && !modifiers.cmd) =>
-                {
-                    return None;
-                }
                 UiEvent::KeyPressed {
                     key,
                     modifiers,
