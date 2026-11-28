@@ -15,10 +15,21 @@ surface GridCraft's own app, CLI and MCP server use:
 
 ## Status
 
-Early. The workspace links the engine and shows a live sheet with a stand-in
-grid. The real spreadsheet grid (cell cursor, range selection, frozen panes,
-in-cell editing) is being built in quadraui as the CellGrid primitive
-([quadraui#2732](https://github.com/JDonaghy/quadraui/issues/2732)).
+Pre-release (0.0.1), built on quadraui 0.12 from crates.io. The grid is
+quadraui's CellGrid, and the app has:
+
+- **Editing:** in-cell editing, a formula bar with a name box, undo/redo,
+  copy/cut/paste and fill down/right.
+- **Workbooks:** open and save xlsx, ods and csv through GridCraft's
+  `file.open`/`file.save`, and sheet tabs to switch, add and rename sheets.
+- **Navigation:** frozen panes and Find & Replace.
+- **Commands:** a menu bar (File/Home/Insert/Formulas/Data/View) with
+  shortcut hints, and a command palette over GridCraft's whole command
+  catalog.
+- **Panels:** Format Cells pickers (font, size, colours, borders, number
+  format), an Insert Function picker, a chart panel and a Name Manager sidebar
+  (Ctrl+F3).
+- **Agents:** `--mcp` exposes the running app to an agent over MCP.
 
 ## Run
 
