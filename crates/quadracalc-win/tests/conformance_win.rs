@@ -218,6 +218,18 @@ fn win_remove_duplicates_reports_count() {
     scenarios::remove_duplicates_reports_count(&mut driver);
 }
 
+#[test]
+fn win_delete_clears_selected_range() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::delete_clears_selected_range(&mut driver);
+}
+
+#[test]
+fn win_backspace_clears_and_starts_editing() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::backspace_clears_and_starts_editing(&mut driver);
+}
+
 /// Ignored: `WinDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,

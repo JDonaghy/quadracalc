@@ -1076,3 +1076,68 @@ pub fn remove_duplicates_reports_count<D: ConformanceDriver + DriverInput>(d: &m
         "the status bar should show the engine's own removed count"
     );
 }
+
+/// Delete on a selected range clears every cell in it through the same
+/// `edit.clearContents` command the context menu's own "Clear Contents"
+/// item runs (`context_menu_clears_a_cell` above) — just reached by the
+/// key itself, with the whole selection as its target rather than one
+/// right-clicked cell. Needs a blank `CalcApp::new()` as its fixture.
+pub fn delete_clears_selected_range<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("fizz");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // commits A1, moves to A2
+    d.type_text("buzz");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // commits A2, moves to A3
+    assert!(
+        d.screen_has("fizz") && d.screen_has("buzz"),
+        "both values should be on screen before Delete"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Up); // A3 -> A2
+    ConformanceDriver::press_named(d, NamedKey::Up); // A2 -> A1
+    d.dispatch(key_with(
+        Key::Named(NamedKey::Down),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    )); // extend the selection to A1:A2
+
+    ConformanceDriver::press_named(d, NamedKey::Delete);
+    assert!(
+        !d.screen_has("fizz") && !d.screen_has("buzz"),
+        "Delete should clear every cell in the selected range"
+    );
+
+    ConformanceDriver::ctrl_char(d, 'z');
+    assert!(
+        d.screen_has("fizz") && d.screen_has("buzz"),
+        "Ctrl+Z should restore both values Delete cleared"
+    );
+}
+
+/// Backspace clears the active cell alone — unlike Delete above, which
+/// clears the whole selection and leaves it idle — and opens an empty
+/// edit on it in the same keystroke, matching Excel. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn backspace_clears_and_starts_editing<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("old");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // commits A1, moves to A2
+    assert!(
+        d.screen_has("old"),
+        "the committed text should be on screen before Backspace"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Up); // back to A1
+    ConformanceDriver::press_named(d, NamedKey::Backspace);
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    assert!(
+        d.screen_has("x"),
+        "Backspace should open an empty edit that \"x\" lands in"
+    );
+    assert!(
+        !d.screen_has("old"),
+        "Backspace should have cleared the old value, not left it underneath the new edit"
+    );
+}

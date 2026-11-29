@@ -224,6 +224,18 @@ fn tui_remove_duplicates_reports_count() {
     scenarios::remove_duplicates_reports_count(&mut driver);
 }
 
+#[test]
+fn tui_delete_clears_selected_range() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::delete_clears_selected_range(&mut driver);
+}
+
+#[test]
+fn tui_backspace_clears_and_starts_editing() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::backspace_clears_and_starts_editing(&mut driver);
+}
+
 /// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`

@@ -212,6 +212,36 @@ fn ctrl_z_never_fires_while_an_edit_is_in_progress() {
     );
 }
 
+// ── Delete / Backspace ───────────────────────────────────────────────
+
+#[test]
+fn delete_during_an_in_cell_edit_deletes_a_character_rather_than_clearing_the_cell() {
+    let mut app = CalcApp::new();
+    let mut b = backend();
+    app.setup(&mut b);
+    app.set_cell("A1", "hello").unwrap();
+    app.setup(&mut b);
+
+    // F2 seeds the editor with the cell's existing text and the caret at
+    // its end (see `f2_seeds_the_editor...` above) — move the caret to
+    // the start so a forward Delete has a character ahead of it to
+    // remove.
+    press_named(&mut app, &mut b, NamedKey::F(2));
+    press_named(&mut app, &mut b, NamedKey::Home);
+    press_named(&mut app, &mut b, NamedKey::Delete);
+    assert_eq!(
+        app.view().formula.value,
+        "ello",
+        "Delete mid-edit should remove one character from the edit buffer"
+    );
+    press_named(&mut app, &mut b, NamedKey::Enter);
+    assert_eq!(
+        app.cell_input("A1"),
+        "ello",
+        "Delete mid-edit must never fall through to clearing the whole cell"
+    );
+}
+
 // ── Black-box: TuiDriver ─────────────────────────────────────────────
 
 #[test]
