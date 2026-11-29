@@ -25,7 +25,7 @@ mod scenarios;
 
 use quadraui::macos::testing::MacDriver;
 
-use quadracalc_core::CalcApp;
+use quadracalc_core::{CalcApp, agent};
 
 /// macOS's native unit is the point (≈pixel at 1.0 backing scale), not
 /// the TUI cell — these are sized to comfortably fit the same `CalcApp`
@@ -177,4 +177,11 @@ fn mac_one_wheel_notch_scrolls_three_rows() {
 fn mac_menu_quit_asks_first_with_unsaved_changes() {
     let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_quit_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn mac_launch_without_path_shows_blank_book() {
+    let args = agent::parse_args(std::iter::empty()).unwrap();
+    let mut driver = MacDriver::new(CalcApp::from_args(&args).unwrap(), W, H);
+    scenarios::launch_without_path_shows_blank_book(&mut driver);
 }
