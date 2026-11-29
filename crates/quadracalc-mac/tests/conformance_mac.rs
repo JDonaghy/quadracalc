@@ -236,3 +236,9 @@ fn mac_backspace_clears_and_starts_editing() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::backspace_clears_and_starts_editing(&mut driver);
 }
+
+#[test]
+fn mac_rejected_formula_stays_in_editor() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::rejected_formula_stays_in_editor(&mut driver);
+}

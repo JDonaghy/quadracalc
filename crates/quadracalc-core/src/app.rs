@@ -89,6 +89,13 @@ pub struct CalcApp {
     /// either the bar or the grid), since both end the one shared edit
     /// `CellGrid::editing` tracks.
     formula_focused: bool,
+    /// Set for the span of one [`Self::apply_grid_event`] call when a
+    /// just-rejected [`CellGridEvent::CellEditCommitted`] restores the
+    /// edit and the cursor onto the rejected cell — read and cleared by
+    /// the [`CellGridEvent::Navigated`] [`CellGrid::handle`] emits
+    /// alongside that same commit (see that event's own doc), so the
+    /// move it carries never overwrites the restore.
+    suppress_navigation: bool,
     /// The command palette's state while it's open (Ctrl+Shift+P, or
     /// `:` on a TUI-shaped backend); `None` the rest of the time. While
     /// `Some`, `handle` routes every event to it instead of the grid.
@@ -334,6 +341,7 @@ impl CalcApp {
             view: View::default(),
             last_title: None,
             formula_focused: false,
+            suppress_navigation: false,
             palette: None,
             format_picker: None,
             function_picker: None,
@@ -2672,6 +2680,14 @@ impl CalcApp {
                 row_scroll,
                 col_scroll,
             } => {
+                // A rejected commit just emitted alongside this exact
+                // `Navigated` already put the cursor back on the
+                // rejected cell — this move is the one it's undoing, so
+                // skip it rather than carry the cursor straight back off
+                // again.
+                if std::mem::take(&mut self.suppress_navigation) {
+                    return Reaction::Redraw;
+                }
                 self.grid.cursor = cursor;
                 self.grid.selection_anchor = selection_anchor;
                 self.grid.row_scroll = row_scroll;
@@ -2697,15 +2713,35 @@ impl CalcApp {
                 Reaction::Redraw
             }
             // Enter/Tab/an arrow key committed the in-progress edit — hand
-            // the raw text to the engine's own `cell.set`.
+            // the raw text to the engine's own `cell.set`. A rejection
+            // (a malformed formula, for example) gives the typed text
+            // back rather than discarding it: the edit reopens right on
+            // the rejected cell, with the formula bar's focus kept if
+            // that's where the edit was, and `suppress_navigation` stops
+            // the `Navigated` event `CellGrid::handle` fired alongside
+            // this same commit (see that event's own doc) from carrying
+            // the cursor off again once this call returns.
             CellGridEvent::CellEditCommitted { row, col, text } => {
                 let a1 = Address::new(row as u32, col as u32).a1();
-                if let Err(e) = self.set_cell(&a1, &text) {
-                    self.error = Some(e.to_string());
+                match self.set_cell(&a1, &text) {
+                    Ok(()) => {
+                        self.grid.editing = None;
+                        self.formula_focused = false;
+                        self.formula_state = TextFieldState::default();
+                    }
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        self.grid.editing = Some(CellEditState {
+                            cursor: text.len(),
+                            text,
+                            selection_anchor: None,
+                            placeholder: None,
+                        });
+                        self.grid.cursor = (row, col);
+                        self.grid.selection_anchor = None;
+                        self.suppress_navigation = true;
+                    }
                 }
-                self.grid.editing = None;
-                self.formula_focused = false;
-                self.formula_state = TextFieldState::default();
                 Reaction::Redraw
             }
             // Escape cancelled the edit — whether it was typed through

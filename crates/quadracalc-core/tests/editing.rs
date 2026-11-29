@@ -154,6 +154,22 @@ fn an_invalid_input_errors_cell_set_and_lands_in_the_status_bar() {
         err.as_deref().is_some_and(|e| e.contains("few")),
         "the engine's own rejection message should land in the status bar: {err:?}"
     );
+
+    assert_eq!(
+        app.cursor().a1(),
+        "A1",
+        "a rejected commit must undo the Enter's own cursor move, not land on A2"
+    );
+    let editing = app
+        .view()
+        .grid
+        .as_ref()
+        .and_then(|grid| grid.editing.as_ref())
+        .expect("a rejected commit must reopen the edit rather than discard the typed text");
+    assert_eq!(
+        editing.text, "=LEFT()",
+        "the reopened edit must hold exactly what was typed, not a cleared or partial buffer"
+    );
 }
 
 // ── Undo / redo ──────────────────────────────────────────────────────

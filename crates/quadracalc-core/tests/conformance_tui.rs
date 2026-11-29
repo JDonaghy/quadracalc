@@ -236,6 +236,12 @@ fn tui_backspace_clears_and_starts_editing() {
     scenarios::backspace_clears_and_starts_editing(&mut driver);
 }
 
+#[test]
+fn tui_rejected_formula_stays_in_editor() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::rejected_formula_stays_in_editor(&mut driver);
+}
+
 /// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`
