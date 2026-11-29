@@ -382,15 +382,12 @@ pub fn home_menu_has_grouped_submenus_with_shortcut_hints<D: ConformanceDriver>(
 /// Needs a blank `CalcApp::new()` as its fixture (never opened from or
 /// saved to a file).
 ///
-/// `#[allow(dead_code)]`: only `tests/conformance_tui.rs` calls this —
-/// `quadracalc-gtk`'s `tests/conformance_gtk.rs` and `quadracalc-mac`'s
-/// `tests/conformance_mac.rs` deliberately don't (see each file's own
-/// doc comment at its would-be call site for why: clicking Save reaches
-/// a real native-dialog call neither headless driver can safely make).
-/// Every other scenario in this module keeps the usual "every runner
-/// registers every scenario" convention; this is the one documented
-/// exception, not a precedent to copy without the same reasoning.
-#[allow(dead_code)]
+/// `tests/conformance_tui.rs` runs this for real; `quadracalc-gtk`'s
+/// `tests/conformance_gtk.rs` and `quadracalc-mac`'s
+/// `tests/conformance_mac.rs` register it too but mark their copies
+/// `#[ignore]` (see each file's own doc comment at its call site for
+/// why: clicking Save reaches a real native-dialog call neither headless
+/// driver can safely make).
 pub fn menu_save_with_no_file_opens_save_as<D: ConformanceDriver>(d: &mut D) {
     d.click_text("File");
     assert!(
@@ -775,6 +772,41 @@ pub fn menu_close_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverI
 pub fn ctrl_q_quits_a_clean_workbook<D: ConformanceDriver + DriverInput>(d: &mut D) {
     ConformanceDriver::ctrl_char(d, 'q');
     assert!(d.exited());
+}
+
+/// The window-manager/OS close button (`UiEvent::WindowClose`) asks
+/// first with unsaved changes too, the same Save/Don't Save/Cancel
+/// confirmation Ctrl+Q and File › Quit open — it routes through the
+/// same `CalcApp::request_quit`. Cancel leaves the workbook open and
+/// does not exit, matching how a real GTK/Windows runner treats
+/// anything other than `Reaction::Exit` as a veto that keeps the
+/// window up. Needs a blank `CalcApp::new()` as its fixture.
+pub fn window_close_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    d.dispatch(UiEvent::WindowClose);
+    assert!(
+        !d.exited(),
+        "unsaved changes open a confirmation dialog instead of closing the window"
+    );
+    assert!(d.screen_has("unsaved changes"));
+    assert!(d.screen_has("Don't Save"));
+    assert!(d.screen_has("Cancel"));
+
+    d.click_text("Cancel");
+    assert!(!d.exited(), "Cancel must leave the window open");
+    assert!(
+        !d.screen_has("Don't Save"),
+        "Cancel should have closed the dialog"
+    );
+
+    d.dispatch(UiEvent::WindowClose);
+    d.click_text("Don't Save");
+    assert!(
+        d.exited(),
+        "Don't Save discards the change and closes the window"
+    );
 }
 
 /// Right-clicking a cell opens the grid's context menu at the pointer;

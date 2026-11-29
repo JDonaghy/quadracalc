@@ -657,7 +657,11 @@ impl CalcApp {
     /// with nowhere to write them), so this app asks for one up front
     /// instead of running the command at all. A cancelled dialog changes
     /// nothing and raises no error.
-    fn export_with_dialog(&mut self, id_str: &str, backend: &mut dyn Backend) -> anyhow::Result<()> {
+    fn export_with_dialog(
+        &mut self,
+        id_str: &str,
+        backend: &mut dyn Backend,
+    ) -> anyhow::Result<()> {
         let (title, ext) = match id_str {
             "file.exportCsv" => ("Export as CSV", "csv"),
             "file.exportHtml" => ("Export as Web Page", "html"),

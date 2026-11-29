@@ -6,8 +6,8 @@
 //! engine itself — see `regenerate_sample_workbook` below — never
 //! hand-crafted.
 
-use quadraui::tui::testing::TuiDriver;
 use quadraui::tui::TuiBackend;
+use quadraui::tui::testing::TuiDriver;
 use quadraui::{AppLogic, Backend, Key, Modifiers, NamedKey, UiEvent, Viewport};
 
 use quadracalc_core::{CalcApp, agent};
@@ -223,8 +223,8 @@ fn cancelling_the_save_as_dialog_changes_nothing_and_sets_no_error() {
 /// misleading name.
 #[test]
 fn save_as_to_csv_through_the_file_picker_writes_real_csv() {
-    let scratch = std::env::temp_dir()
-        .join(format!("quadracalc-save-as-csv-{}.csv", std::process::id()));
+    let scratch =
+        std::env::temp_dir().join(format!("quadracalc-save-as-csv-{}.csv", std::process::id()));
     let mut app = CalcApp::new();
     app.set_cell("A1", "hello").unwrap();
     let driver: TuiDriver<CalcApp> = TuiDriver::new(app, 80, 20);
@@ -241,11 +241,15 @@ fn save_as_to_csv_through_the_file_picker_writes_real_csv() {
         modifiers: Modifiers::default(),
         repeat: false,
     });
-    let typed = scratch.to_str().unwrap().chars().map(|c| UiEvent::KeyPressed {
-        key: Key::Char(c),
-        modifiers: Modifiers::default(),
-        repeat: false,
-    });
+    let typed = scratch
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| UiEvent::KeyPressed {
+            key: Key::Char(c),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
     let confirm = std::iter::once(UiEvent::KeyPressed {
         key: Key::Named(NamedKey::Enter),
         modifiers: Modifiers::default(),

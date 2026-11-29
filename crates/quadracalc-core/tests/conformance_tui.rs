@@ -176,6 +176,12 @@ fn tui_ctrl_q_quits_a_clean_workbook() {
 }
 
 #[test]
+fn tui_window_close_asks_first_with_unsaved_changes() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 100, 30);
+    scenarios::window_close_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
 fn tui_one_wheel_notch_scrolls_three_rows() {
     let mut driver = TuiDriver::new(CalcApp::with_sample().unwrap(), 100, 30);
     scenarios::one_wheel_notch_scrolls_three_rows(&mut driver);
@@ -333,12 +339,65 @@ fn save_from_quit_dialog_writes_file() {
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         driver.click_text("Save");
-        assert!(
-            driver.exited(),
-            "Save should write the file and then quit"
-        );
+        assert!(driver.exited(), "Save should write the file and then quit");
         assert!(scratch.exists(), "Save should have written {scratch:?}");
     }));
     let _ = std::fs::remove_file(&scratch);
     result.unwrap();
+}
+
+/// The simpler counterpart to `save_from_quit_dialog_writes_file` above: a
+/// book that already has a backing path (opened from a temp copy of
+/// `examples/sample.xlsx`, not a never-saved one) writes straight back to
+/// that same path when "Save" is clicked in the quit dialog — `CalcApp::
+/// save`'s `command_wants_dialog` check finds no `saveAs` request queued,
+/// so this never opens the nested Save As picker at all and needs no
+/// `queue_dialog_events` script.
+#[test]
+fn save_from_quit_dialog_writes_in_place_with_an_existing_path() {
+    let scratch = std::env::temp_dir().join(format!(
+        "quadracalc-quit-dialog-save-in-place-{}.xlsx",
+        std::process::id()
+    ));
+    let sample =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sample.xlsx");
+    std::fs::copy(&sample, &scratch).unwrap();
+
+    let mut app = CalcApp::new_for_path(Some(scratch.to_str().unwrap())).unwrap();
+    app.set_cell("A1", "edited").unwrap();
+    let mut driver: TuiDriver<CalcApp> = TuiDriver::new(app, 80, 20);
+    driver.dispatch(ctrl('q'));
+    // The dialog's title bar embeds the scratch file's long generated name
+    // and can truncate in an 80-column terminal, so this checks the fixed
+    // body text instead of the title's "... has unsaved changes" suffix.
+    assert!(
+        driver.screen_contains("Your changes will be lost"),
+        "the quit dialog should be open: {}",
+        driver.screen()
+    );
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        driver.click_text("Save");
+        assert!(driver.exited(), "Save should write the file and then quit");
+    }));
+    // No nested Save As dialog should have opened for a book that already
+    // has a path (see the doc comment above): if one had, the unscripted
+    // dialog would have resolved via a synthesized Escape
+    // (`TuiDriver::queue_dialog_events`'s own doc) — a cancel that would
+    // leave the on-disk file untouched. Reading the edit back off disk
+    // proves the in-place save actually ran.
+    let edited = CalcApp::new_for_path(Some(scratch.to_str().unwrap()))
+        .unwrap()
+        .execute("cell.get", serde_json::json!({ "cell": "A1" }))
+        .unwrap()
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let _ = std::fs::remove_file(&scratch);
+    result.unwrap();
+    assert_eq!(
+        edited, "edited",
+        "Save should have written the edit to {scratch:?} in place"
+    );
 }

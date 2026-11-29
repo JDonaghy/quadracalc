@@ -69,23 +69,26 @@ fn gtk_home_menu_has_grouped_submenus_with_shortcut_hints() {
     scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
 }
 
-// `gtk_menu_save_with_no_file_opens_save_as` deliberately does not exist:
-// clicking "Save" now runs `CalcApp::save_as_with_dialog`,
-// which calls `backend.services().show_file_save_dialog` —
-// `GtkPlatformServices`'s real `gtk4::FileDialog`. `GtkDriver` renders
-// into a headless `cairo::ImageSurface` with no `gtk::init` call at all
-// (this file's own module doc), so that reaches straight into a
-// `gtk4-rs` panic ("GTK has not been initialized. Call `gtk::init`
-// first.") — confirmed by actually running it, not assumed — and
-// `GtkDriver` offers no hook to substitute or observe the call instead
-// (no `set_services`/spy seam on `GtkBackend`). The scenario function's
-// own `#[allow(dead_code)]` (`tests/conformance/mod.rs`) is this file's
-// side of that: there is nothing safe to register here. The TUI side of
-// the same rewritten scenario (`tui_menu_save_with_no_file_opens_save_as`)
-// and the dialog-driven conformance scenarios in `quadracalc-core`'s own
-// `tests/conformance_tui.rs` (TUI-only for the identical reason, just
-// the other direction: TUI's dialog *can* be driven headless) cover the
-// behaviour this would have.
+/// Ignored: clicking "Save" now runs `CalcApp::save_as_with_dialog`,
+/// which calls `backend.services().show_file_save_dialog` —
+/// `GtkPlatformServices`'s real `gtk4::FileDialog`. `GtkDriver` renders
+/// into a headless `cairo::ImageSurface` with no `gtk::init` call at all
+/// (this file's own module doc), so that reaches straight into a
+/// `gtk4-rs` panic ("GTK has not been initialized. Call `gtk::init`
+/// first.") — confirmed by actually running it, not assumed — and
+/// `GtkDriver` offers no hook to substitute or observe the call instead
+/// (no `set_services`/spy seam on `GtkBackend`). The TUI side of the
+/// same rewritten scenario (`tui_menu_save_with_no_file_opens_save_as`)
+/// and the dialog-driven conformance scenarios in `quadracalc-core`'s own
+/// `tests/conformance_tui.rs` (TUI-only for the identical reason, just
+/// the other direction: TUI's dialog *can* be driven headless) cover the
+/// behaviour this would have.
+#[test]
+#[ignore = "clicking Save reaches a real gtk4::FileDialog call; GtkDriver never calls gtk::init"]
+fn gtk_menu_save_with_no_file_opens_save_as() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::menu_save_with_no_file_opens_save_as(&mut driver);
+}
 
 #[test]
 fn gtk_click_a_format_picker_choice() {
@@ -175,6 +178,12 @@ fn gtk_menu_quit_asks_first_with_unsaved_changes() {
 fn gtk_menu_close_asks_first_with_unsaved_changes() {
     let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_close_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn gtk_window_close_asks_first_with_unsaved_changes() {
+    let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::window_close_asks_first_with_unsaved_changes(&mut driver);
 }
 
 #[test]
