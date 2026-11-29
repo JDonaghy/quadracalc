@@ -9,6 +9,18 @@
 
 use std::time::Duration;
 
+/// Reverse-DNS app id shared by the GTK application id and the themed
+/// window icon name. GTK resolves `with_icon_name` through the freedesktop
+/// icon-theme search path (`gtk4::Window::set_icon_name`), so this only
+/// shows up once `assets/icons/hicolor/` is installed under an
+/// `XDG_DATA_DIRS` icons directory — see `assets/app-icon/README.md`. A
+/// plain unpackaged `cargo run` falls back to GTK's generic window icon.
+const APP_ID: &str = "io.github.jdonaghy.quadracalc";
+
+fn run_config() -> quadraui::gtk::RunConfig {
+    quadraui::gtk::RunConfig::new(APP_ID, "quadracalc").with_icon_name(APP_ID)
+}
+
 fn main() -> std::process::ExitCode {
     let args = match quadracalc_core::agent::parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -27,7 +39,7 @@ fn main() -> std::process::ExitCode {
     };
 
     if !args.mcp {
-        return match quadraui::gtk::run(app) {
+        return match quadraui::gtk::run_with(app, run_config()) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("quadracalc: {e}");
@@ -45,7 +57,7 @@ fn main() -> std::process::ExitCode {
     // pumping — it doesn't have to drain anything itself.
     let transport = quadracalc_core::agent::mcp_transport();
     eprintln!("quadraui-mcp listening on {transport:?}");
-    let mut runner = quadraui::gtk::GtkRunner::new(app);
+    let mut runner = quadraui::gtk::GtkRunner::new_with(app, run_config());
     let handle = runner.attach_control();
     quadracalc_core::agent::spawn_mcp_server(handle, transport);
 
