@@ -83,11 +83,15 @@ fn mac_home_menu_has_grouped_submenus_with_shortcut_hints() {
     scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
 }
 
-#[test]
-fn mac_menu_save_with_no_file_shows_the_save_error() {
-    let mut driver = MacDriver::new(CalcApp::new(), W, H);
-    scenarios::menu_save_with_no_file_shows_the_save_error(&mut driver);
-}
+// `mac_menu_save_with_no_file_opens_save_as` deliberately does not exist
+// (issue #70), for the same reason `quadracalc-gtk`'s own
+// `tests/conformance_gtk.rs` skips its twin: clicking "Save" now runs
+// `CalcApp::save_as_with_dialog`, which calls `backend.services().
+// show_file_save_dialog` — a real native-dialog-backed call `MacDriver`
+// offers no hook to substitute or observe headlessly. The TUI side
+// (`tui_menu_save_with_no_file_opens_save_as`) and the dialog-driven
+// scenarios in `quadracalc-core`'s own `tests/conformance_tui.rs` cover
+// the behaviour this would have.
 
 #[test]
 fn mac_click_a_format_picker_choice() {

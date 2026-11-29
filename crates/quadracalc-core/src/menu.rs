@@ -21,9 +21,9 @@
 //! `gridcraft_engine::find_command` rather than `palette::entries`.
 //!
 //! Every item whose keyboard shortcut already works in `CalcApp::handle`
-//! (Save, Undo, Redo, Cut, Copy, Paste, Fill Down, Fill Right) gets a
-//! [`ContextMenuItem::key_equivalent`] via [`shortcut_for`], rendered
-//! platform-correctly (`⌘S` on macOS, `Ctrl+S` elsewhere) by
+//! (Open, Save, Save As, Undo, Redo, Cut, Copy, Paste, Fill Down, Fill
+//! Right) gets a [`ContextMenuItem::key_equivalent`] via [`shortcut_for`],
+//! rendered platform-correctly (`⌘S` on macOS, `Ctrl+S` elsewhere) by
 //! `render_accelerator` — the same shortcut, just a visible hint, since
 //! none of this crate's shortcuts go through quadraui's own accelerator
 //! registry (see `app.rs`'s own `KeyPressed` guards).
@@ -235,6 +235,13 @@ fn accelerator(id: &str, binding: KeyBinding) -> Accelerator {
 fn shortcut_for(id: &str) -> Option<KeyBinding> {
     match id {
         "file.save" => Some(KeyBinding::Save),
+        "file.open" => Some(KeyBinding::Open),
+        // No universal `KeyBinding` for Save As; spelled out the same
+        // way Fill Down/Fill Right are below — `app.rs`'s own
+        // `modifiers.ctrl || modifiers.cmd` guard fires on Cmd+Shift+S
+        // too, so the shortcut still works on macOS even though this
+        // hint renders the literal Ctrl glyph rather than Cmd's.
+        "file.saveAs" => Some(KeyBinding::Literal("Ctrl+Shift+S".to_string())),
         "edit.cut" => Some(KeyBinding::Cut),
         "edit.copy" => Some(KeyBinding::Copy),
         "edit.paste" => Some(KeyBinding::Paste),
@@ -452,5 +459,13 @@ mod tests {
             save.key_equivalent.is_some(),
             "Save should have a key_equivalent hint"
         );
+        for id in ["file.open", "file.saveAs"] {
+            let item = find_recursive(&file.items, id)
+                .unwrap_or_else(|| panic!("{id} should be somewhere in the File menu"));
+            assert!(
+                item.key_equivalent.is_some(),
+                "{id} should have a key_equivalent hint"
+            );
+        }
     }
 }

@@ -357,15 +357,41 @@ pub fn home_menu_has_grouped_submenus_with_shortcut_hints<D: ConformanceDriver>(
 }
 
 /// Clicking the menu's "Save" item on a workbook with no backing file
-/// should surface `CalcApp::save`'s own "nothing to save to yet" error,
-/// not silently succeed. `AppMenuEvent::Activated`'s dispatch special-cases
-/// `file.save` to call `CalcApp::save` the same way Ctrl+S's keyboard
-/// dispatch does; a bare `execute("file.save", {})` instead would hit
-/// the engine's `UiRequest::Dialog("saveAs", ...)` fallback, return `Ok`,
-/// and leave the status bar showing no error at all — this is the
-/// regression check for that. Needs a blank `CalcApp::new()` as its
-/// fixture (never opened from or saved to a file).
-pub fn menu_save_with_no_file_shows_the_save_error<D: ConformanceDriver>(d: &mut D) {
+/// used to surface `CalcApp::save`'s own "nothing to save to yet" error.
+/// `CalcApp::save` now answers the engine's own `Dialog("saveAs")`
+/// request with the backend's file-save dialog instead
+/// (`CalcApp::save_as_with_dialog`) — the same path Ctrl+Shift+S's
+/// keyboard dispatch uses — so Save on a brand new book opens Save As
+/// rather than erroring.
+///
+/// A driver's `dispatch`/`click_text` always runs the backend's nested
+/// dialog loop to resolution before returning (there is no way to read
+/// the screen mid-dialog through this harness — see
+/// `quadraui::tui::testing::TuiDriver::queue_dialog_events`'s own doc:
+/// an unscripted dialog resolves via a synthesized Escape on its very
+/// first frame), so this can't assert the picker is still visible
+/// afterward. What it *can* assert, safely on every backend: the old
+/// "nothing to save" error is gone — a cancelled dialog leaves no error
+/// at all. The full confirm-through-the-picker contract (typing a path,
+/// the file landing on disk) is `tests/conformance_tui.rs`'s own
+/// `save_as_new_book_through_file_picker`, TUI-only because GTK's native
+/// file dialog can't be driven headless; `tests/open_save.rs`'s unit
+/// tests cover the cancel-leaves-nothing-changed contract directly
+/// against `CalcApp`, with no driver in the way at all.
+///
+/// Needs a blank `CalcApp::new()` as its fixture (never opened from or
+/// saved to a file).
+///
+/// `#[allow(dead_code)]`: only `tests/conformance_tui.rs` calls this —
+/// `quadracalc-gtk`'s `tests/conformance_gtk.rs` and `quadracalc-mac`'s
+/// `tests/conformance_mac.rs` deliberately don't (see each file's own
+/// doc comment at its would-be call site for why: clicking Save reaches
+/// a real native-dialog call neither headless driver can safely make).
+/// Every other scenario in this module keeps the usual "every runner
+/// registers every scenario" convention; this is the one documented
+/// exception, not a precedent to copy without the same reasoning.
+#[allow(dead_code)]
+pub fn menu_save_with_no_file_opens_save_as<D: ConformanceDriver>(d: &mut D) {
     d.click_text("File");
     assert!(
         d.screen_has("Save"),
@@ -374,9 +400,9 @@ pub fn menu_save_with_no_file_shows_the_save_error<D: ConformanceDriver>(d: &mut
 
     d.click_text("Save");
     assert!(
-        d.screen_has("nothing to save"),
-        "activating Save through the menu with no backing file should show \
-         `CalcApp::save`'s own error in the status bar, not succeed silently"
+        !d.screen_has("nothing to save"),
+        "activating Save through the menu with no backing file should open \
+         Save As instead of showing `CalcApp::save`'s old error"
     );
 }
 

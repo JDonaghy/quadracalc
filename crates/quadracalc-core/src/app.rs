@@ -35,11 +35,11 @@ use quadraui::primitives::text_field::{TextFieldAction, TextFieldState};
 use quadraui::{
     AppLogic, AppMenu, AppMenuEvent, AppMenuState, Backend, ButtonMask, Cell, CellGrid,
     CellGridEvent, CellGridHit, CellGridPrimitiveLayout, CellGridState, Chart, Color, ContextMenu,
-    ContextMenuItem, DrawsPrimitives, EditOp, EventCx, EventHost, FindReplaceEvent,
-    FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit, Modifiers, MouseButton,
-    NamedKey, Point, PointerKind, PointerShape, Reaction, Rect, RoutedEvent, ScreenLayout,
-    SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface, TabBar, TabBarHit,
-    TextField, UiEvent, WidgetId, resolve_bar_height,
+    ContextMenuItem, DrawsPrimitives, EditOp, EventCx, EventHost, FileDialogOptions,
+    FindReplaceEvent, FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit,
+    Modifiers, MouseButton, NamedKey, Point, PointerKind, PointerShape, Reaction, Rect,
+    RoutedEvent, ScreenLayout, SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface,
+    TabBar, TabBarHit, TextField, UiEvent, WidgetId, resolve_bar_height,
 };
 use serde_json::{Value, json};
 
@@ -503,23 +503,14 @@ impl CalcApp {
     /// opened/saved from. With no such path yet — a workbook that was
     /// never opened from or saved to a file, or one opened from a format
     /// the engine won't save in place (e.g. `.ods`) — the engine queues a
-    /// `saveAs` dialog request instead of erroring. Answering that dialog
-    /// is out of scope here, so this turns it into a plain `Err` instead
-    /// of silently doing nothing.
-    pub fn save(&mut self) -> anyhow::Result<()> {
-        let before = self.session.ui_requests.len();
-        self.execute("file.save", json!({}))?;
-        let asked_for_a_path = self.session.ui_requests.get(before..).is_some_and(|new| {
-            new.iter()
-                .any(|r| matches!(r, UiRequest::Dialog(kind, _) if kind == "saveAs"))
-        });
-        self.session.ui_requests.truncate(before);
-        if asked_for_a_path {
-            anyhow::bail!(
-                "nothing to save to yet — this workbook has no file to save in place \
-                 (never opened from a file, or opened from a format that can't be \
-                 saved in place); use \"save as\" instead"
-            );
+    /// `saveAs` dialog request instead of saving anything; this answers it
+    /// the same way the menu's own "Save As…" does (`save_as_with_dialog`),
+    /// so Ctrl+S on a brand new book opens the save dialog instead of
+    /// erroring. A cancelled dialog leaves the workbook untouched and
+    /// raises no error.
+    pub fn save(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
+        if self.command_wants_dialog("file.save", "saveAs")? {
+            return self.save_as_with_dialog(backend);
         }
         Ok(())
     }
@@ -528,6 +519,122 @@ impl CalcApp {
     /// its file (later plain `save()` calls write back here).
     pub fn save_as(&mut self, path: &str) -> anyhow::Result<()> {
         self.execute("file.saveAs", json!({ "path": path }))?;
+        Ok(())
+    }
+
+    /// True when running `id` with no parameters immediately queues a
+    /// `Dialog(kind, _)` request — the engine's own way of asking this UI
+    /// to supply a path it has none for (`gridcraft`'s `cmd::file::open`/
+    /// `save`/`save_as`). Drains exactly that one request off the queue
+    /// either way, so a cancelled dialog leaves nothing behind for
+    /// anything else reading `self.session.ui_requests` to misreact to
+    /// later. `id` itself still runs for real when it doesn't need a
+    /// dialog (e.g. `file.save` with a path already known writes the file
+    /// right here).
+    fn command_wants_dialog(&mut self, id: &str, kind: &str) -> anyhow::Result<bool> {
+        let before = self.session.ui_requests.len();
+        self.execute(id, json!({}))?;
+        let wants = self.session.ui_requests.get(before..).is_some_and(|new| {
+            new.iter()
+                .any(|r| matches!(r, UiRequest::Dialog(k, _) if k == kind))
+        });
+        self.session.ui_requests.truncate(before);
+        Ok(wants)
+    }
+
+    /// The file-type filters offered by every open/save-as dialog this
+    /// app shows — the formats `file.open`/`file.saveAs` actually read or
+    /// write (`gridcraft`'s own `cmd::file` doc strings).
+    fn file_dialog_filters() -> Vec<(String, Vec<String>)> {
+        vec![
+            ("Excel Workbook".to_string(), vec!["xlsx".to_string()]),
+            ("CSV".to_string(), vec!["csv".to_string()]),
+            ("TSV".to_string(), vec!["tsv".to_string()]),
+            ("JSON".to_string(), vec!["json".to_string()]),
+            (
+                "OpenDocument Spreadsheet".to_string(),
+                vec!["ods".to_string()],
+            ),
+        ]
+    }
+
+    /// `file.open` with no path: the engine has just pushed its own
+    /// `Dialog("open")` request (`gridcraft cmd::file::open`), so answer
+    /// it with the backend's own file-open dialog and, when a path was
+    /// picked, re-run `file.open {path}` for real. A cancelled dialog
+    /// leaves the current workbook untouched and raises no error.
+    fn open_with_dialog(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
+        if !self.command_wants_dialog("file.open", "open")? {
+            return Ok(());
+        }
+        let opts = FileDialogOptions {
+            title: Some("Open".to_string()),
+            filters: Self::file_dialog_filters(),
+            ..Default::default()
+        };
+        let Some(path) = backend.services().show_file_open_dialog(opts) else {
+            return Ok(());
+        };
+        let Some(path) = path.to_str() else {
+            anyhow::bail!("file.open: path is not valid UTF-8");
+        };
+        self.open_path(path)
+    }
+
+    /// `file.saveAs` with no path: answer the engine's own
+    /// `Dialog("saveAs")` request (`gridcraft cmd::file::save`/`save_as`) with
+    /// the backend's save dialog, then write to whatever path was picked
+    /// through `save_as`, which already routes by extension
+    /// (`.csv`/`.tsv`/`.json`/`.html`/`.pdf`, `.xlsx` otherwise — see
+    /// `gridcraft cmd::file::save`'s own doc). A cancelled dialog leaves
+    /// the workbook untouched and raises no error.
+    fn save_as_with_dialog(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
+        if !self.command_wants_dialog("file.saveAs", "saveAs")? {
+            return Ok(());
+        }
+        let opts = FileDialogOptions {
+            title: Some("Save As".to_string()),
+            initial_filename: self.session.doc().ok().map(|d| d.display_title()),
+            filters: Self::file_dialog_filters(),
+            ..Default::default()
+        };
+        let Some(path) = backend.services().show_file_save_dialog(opts) else {
+            return Ok(());
+        };
+        let Some(path) = path.to_str() else {
+            anyhow::bail!("file.saveAs: path is not valid UTF-8");
+        };
+        self.save_as(path)
+    }
+
+    /// `file.exportCsv`/`file.exportHtml`/`file.exportPdf` run from the
+    /// menu or palette with no `path` of their own to supply: unlike
+    /// `file.open`/`file.saveAs`, the engine itself never queues a
+    /// dialog request for these (`gridcraft cmd::file::export`/
+    /// `cmd::print::export_pdf` just require `path` or hand back bytes
+    /// with nowhere to write them), so this app asks for one up front
+    /// instead of running the command at all. A cancelled dialog changes
+    /// nothing and raises no error.
+    fn export_with_dialog(&mut self, id_str: &str, backend: &mut dyn Backend) -> anyhow::Result<()> {
+        let (title, ext) = match id_str {
+            "file.exportCsv" => ("Export as CSV", "csv"),
+            "file.exportHtml" => ("Export as Web Page", "html"),
+            "file.exportPdf" => ("Export as PDF", "pdf"),
+            _ => anyhow::bail!("export_with_dialog: unknown export id \"{id_str}\""),
+        };
+        let opts = FileDialogOptions {
+            title: Some(title.to_string()),
+            filters: vec![(title.to_string(), vec![ext.to_string()])],
+            ..Default::default()
+        };
+        let Some(path) = backend.services().show_file_save_dialog(opts) else {
+            return Ok(());
+        };
+        let Some(path) = path.to_str() else {
+            anyhow::bail!("{id_str}: path is not valid UTF-8");
+        };
+        self.sync_selection()?;
+        self.execute(id_str, json!({ "path": path }))?;
         Ok(())
     }
 
@@ -1968,15 +2075,33 @@ impl AppLogic for CalcApp {
             self.refresh(backend);
             return Reaction::Redraw;
         }
-        // Ctrl+S (Cmd+S on macOS) saves — also only outside an active
-        // edit, so the shortcut never fights with typing a literal "s"
-        // into a cell.
+        // Ctrl+S (Cmd+S on macOS) saves; Ctrl+Shift+S runs Save As —
+        // both only outside an active edit, so neither fights with
+        // typing a literal "s" into a cell.
         if self.grid.editing.is_none()
             && let UiEvent::KeyPressed { key, modifiers, .. } = &event
             && (modifiers.ctrl || modifiers.cmd)
             && matches!(key, Key::Char('s') | Key::Char('S'))
         {
-            if let Err(e) = self.save() {
+            let result = if modifiers.shift {
+                self.save_as_with_dialog(backend)
+            } else {
+                self.save(backend)
+            };
+            if let Err(e) = result {
+                self.error = Some(e.to_string());
+            }
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        // Ctrl+O (Cmd+O on macOS) opens — same "outside an active edit"
+        // guard as Ctrl+S above.
+        if self.grid.editing.is_none()
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && (modifiers.ctrl || modifiers.cmd)
+            && matches!(key, Key::Char('o') | Key::Char('O'))
+        {
+            if let Err(e) = self.open_with_dialog(backend) {
                 self.error = Some(e.to_string());
             }
             self.refresh(backend);
@@ -3070,14 +3195,17 @@ impl CalcApp {
         // system clipboard (the same one `CalcApp::handle`'s
         // own Ctrl+C/X dispatch uses — a bare `execute` here
         // would silently stop populating the OS clipboard), and
-        // "Save" needs `CalcApp::save`'s "nothing to save to
-        // yet" handling (the same one Ctrl+S's dispatch uses).
-        // Keeping all three in step with the keyboard path
-        // matters most on macOS: a native `NSMenu` key
-        // equivalent (see `menu::accelerator`'s own doc) bypasses
-        // `handle`'s `KeyPressed` arms entirely and lands here
-        // instead, so this arm is that shortcut's only path to
-        // the engine on that platform.
+        // "Save"/"Open…"/"Save As…" and the Save-As-backed exports
+        // need a `backend` to answer the engine's own file-dialog
+        // request with (`CalcApp::save`/`open_with_dialog`/
+        // `save_as_with_dialog`/`export_with_dialog` — the same ones
+        // the Ctrl+S/O/Shift+S dispatch above uses). Keeping all of
+        // these in step with the keyboard path matters most on
+        // macOS: a native `NSMenu` key equivalent (see
+        // `menu::accelerator`'s own doc) bypasses `handle`'s
+        // `KeyPressed` arms entirely and lands here instead, so this
+        // arm is that shortcut's only path to the engine on that
+        // platform.
         let result = if id_str == "edit.paste" {
             clipboard::paste_from_system(self, backend)
         } else if id_str == "edit.copy" {
@@ -3085,7 +3213,16 @@ impl CalcApp {
         } else if id_str == "edit.cut" {
             clipboard::cut(self, backend)
         } else if id_str == "file.save" {
-            self.save()
+            self.save(backend)
+        } else if id_str == "file.open" {
+            self.open_with_dialog(backend)
+        } else if id_str == "file.saveAs" {
+            self.save_as_with_dialog(backend)
+        } else if matches!(
+            id_str,
+            "file.exportCsv" | "file.exportHtml" | "file.exportPdf"
+        ) {
+            self.export_with_dialog(id_str, backend)
         } else {
             self.sync_selection()
                 .and_then(|()| self.execute(id_str, json!({})))
@@ -3419,22 +3556,30 @@ mod tests {
         let path = path.to_str().unwrap();
 
         let mut app = CalcApp::new();
+        let mut b = backend();
         app.save_as(path).unwrap();
         assert!(!app.is_dirty(), "a freshly saved workbook should be clean");
 
         app.set_cell("A1", "hello").unwrap();
         assert!(app.is_dirty(), "cell.set should mark the workbook dirty");
 
-        app.save().unwrap();
+        app.save(&mut b).unwrap();
         assert!(!app.is_dirty(), "save() should clear the dirty marker");
 
         let _ = std::fs::remove_file(path);
     }
 
+    /// `save()` on a never-saved workbook opens the save dialog instead
+    /// of erroring; with no dialog surface wired, that dialog cancels
+    /// immediately (`TuiBackend`'s own "no surface" contract), so this
+    /// leaves the workbook untouched and reports no error either — not
+    /// the "nothing to save to yet" error `save()` used to raise.
     #[test]
-    fn save_without_a_file_errors_instead_of_silently_doing_nothing() {
+    fn save_without_a_file_opens_save_as_instead_of_erroring() {
         let mut app = CalcApp::new();
-        assert!(app.save().is_err());
+        let mut b = backend();
+        assert!(app.save(&mut b).is_ok());
+        assert!(!app.is_dirty());
     }
 
     #[test]

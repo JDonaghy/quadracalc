@@ -31,6 +31,13 @@
 //! id generically, and `edit.paste` is shown enabled too — `app.rs`'s
 //! own `Outcome::Run` dispatch special-cases that one id to
 //! `clipboard::paste_from_system` instead of a generic `execute`.
+//!
+//! `file.open`, `file.saveAs`, and the Save-As-backed exports
+//! (`file.exportCsv`, `file.exportHtml`, `file.exportPdf`) are shown
+//! enabled the same way: each needs a `path` this module can't supply,
+//! but `app.rs`'s dispatch answers the engine's own dialog request (or,
+//! for the exports, shows one up front) with the backend's file dialogs
+//! before running the command for real.
 
 use gridcraft_engine::{Session, catalog::CATALOG, find_command};
 use quadraui::{
@@ -111,6 +118,23 @@ fn classify(session: &Session, id: &str) -> (bool, Option<String>) {
     // unsuppliable the way `unsuppliable_params` below would classify
     // it.
     if id == "edit.paste" {
+        return (true, None);
+    }
+    // Same shape again: `file.open`/`file.saveAs` need a `path` this
+    // function's `(session, id)` signature has no `Backend` to fill in,
+    // but `app.rs`'s own dispatch does — both the Ctrl+O/Ctrl+Shift+S
+    // keyboard path and the menu/palette `Outcome::Run` arm answer the
+    // engine's own dialog request with the backend's file dialogs
+    // (`CalcApp::open_with_dialog`/`save_as_with_dialog`) instead of a
+    // bare `execute(id, {})`. `file.exportCsv`/`file.exportHtml`/
+    // `file.exportPdf` get the same treatment even though their own
+    // `path` is required for a different reason: the engine never
+    // queues a dialog for them at all, so `CalcApp::export_with_dialog`
+    // shows one up front instead.
+    if matches!(
+        id,
+        "file.open" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf"
+    ) {
         return (true, None);
     }
     // The opposite override: a row `unsuppliable_params` would leave
@@ -605,6 +629,25 @@ mod tests {
     }
 
     #[test]
+    fn open_and_save_as_and_the_save_dialog_backed_exports_are_classified_enabled() {
+        let s = session();
+        let entries = entries(&s);
+        for id in [
+            "file.open",
+            "file.saveAs",
+            "file.exportCsv",
+            "file.exportHtml",
+            "file.exportPdf",
+        ] {
+            let e = entries
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap_or_else(|| panic!("{id} is in the catalog"));
+            assert!(e.enabled, "{id}: {:?}", e.disabled_reason);
+        }
+    }
+
+    #[test]
     fn unsuppliable_params_does_not_split_inside_nested_brackets() {
         // The comma inside `[...]` and inside the quoted alternation must
         // not be mistaken for a field separator.
@@ -630,15 +673,25 @@ mod tests {
     fn a_command_needing_a_param_the_app_cannot_supply_is_disabled_with_a_reason() {
         let s = session();
         let all = entries(&s);
-        let open = all
+        // `file.open`/`file.saveAs` also require a `path` this module
+        // can't fill in, but `app.rs`'s dispatch answers it with a real
+        // file dialog, so they're the deliberate exceptions covered by
+        // `open_and_save_as_and_the_save_dialog_backed_exports_are_classified_enabled`
+        // above instead — `insert.equation`'s required `latex` has no
+        // such override.
+        let equation = all
             .iter()
-            .find(|e| e.id == "file.open")
-            .expect("file.open is in the catalog");
-        assert!(!open.enabled);
+            .find(|e| e.id == "insert.equation")
+            .expect("insert.equation is in the catalog");
+        assert!(!equation.enabled);
         assert!(
-            open.disabled_reason.as_deref().unwrap().contains("path"),
+            equation
+                .disabled_reason
+                .as_deref()
+                .unwrap()
+                .contains("latex"),
             "{:?}",
-            open.disabled_reason
+            equation.disabled_reason
         );
     }
 

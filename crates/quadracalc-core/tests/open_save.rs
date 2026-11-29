@@ -7,8 +7,44 @@
 //! hand-crafted.
 
 use quadraui::tui::testing::TuiDriver;
+use quadraui::tui::TuiBackend;
+use quadraui::{AppLogic, Backend, Key, Modifiers, NamedKey, UiEvent, Viewport};
 
 use quadracalc_core::{CalcApp, agent};
+
+/// A bare `TuiBackend` with no dialog surface wired — exactly what a test
+/// that calls `CalcApp::save`/`open_path` without a `TuiDriver` has
+/// available. Any `PlatformServices::show_file_*_dialog` call against it
+/// returns `None` immediately (`TuiPlatformServices`'s own "no surface"
+/// contract), i.e. behaves exactly like a cancelled dialog.
+fn backend_with_no_dialog_surface() -> TuiBackend {
+    let mut b = TuiBackend::new();
+    b.begin_frame(Viewport::new(80.0, 20.0, 1.0));
+    b
+}
+
+fn ctrl(c: char) -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Char(c),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        repeat: false,
+    }
+}
+
+fn ctrl_shift(c: char) -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Char(c),
+        modifiers: Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+        repeat: false,
+    }
+}
 
 /// `examples/sample.xlsx`, a sibling of the workspace root.
 fn fixture_path() -> std::path::PathBuf {
@@ -76,9 +112,12 @@ fn open_edit_save_reopen_round_trips_through_the_command_surface() {
     app.save_as(scratch.to_str().unwrap()).expect("file.saveAs");
     assert!(!app.is_dirty(), "file.saveAs should clear the dirty marker");
 
-    // A plain `file.save` after `saveAs` now has a path to write to.
+    // A plain `file.save` after `saveAs` now has a path to write to —
+    // never hits the dialog branch, so a bare no-dialog-surface backend
+    // is fine here.
     app.set_cell("A3", "Backups & restores").unwrap();
-    app.save().expect("file.save");
+    app.save(&mut backend_with_no_dialog_surface())
+        .expect("file.save");
     assert!(!app.is_dirty());
 
     // Reopen the scratch copy in a fresh session and see the edit stuck.
@@ -132,4 +171,99 @@ fn tui_driver_launches_on_the_sample_file_and_shows_a_known_cell() {
     // not just that `with_sample()` ran.
     assert!(driver.screen_contains("Hosting"), "{}", driver.screen());
     assert!(driver.screen_contains("Domains"), "{}", driver.screen());
+}
+
+/// Ctrl+O on a workbook with no backing file opens the `file.open`
+/// dialog; with no dialog surface wired (a bare `TuiBackend`, not a
+/// `TuiDriver`), that dialog cancels immediately, same as a real "pressed
+/// Escape" cancel — so the workbook stays exactly as it was and no error
+/// is set.
+#[test]
+fn cancelling_the_open_dialog_leaves_the_workbook_untouched() {
+    let mut app = CalcApp::new();
+    let mut backend = backend_with_no_dialog_surface();
+    app.handle(ctrl('o'), &mut backend);
+    assert!(
+        app.view().error.is_none(),
+        "a cancelled dialog should not report an error: {:?}",
+        app.view().error
+    );
+    assert!(!app.is_dirty());
+    assert_eq!(app.cell_text("A1"), "");
+}
+
+/// Ctrl+Shift+S on a workbook with no backing file opens the
+/// `file.saveAs` dialog; with no dialog surface wired, it cancels
+/// immediately, leaving the workbook unsaved and clean (never written to
+/// disk, never marked dirty by the attempt) and reporting no error — the
+/// behaviour `CalcApp::save`'s own doc now promises in place of the old
+/// "nothing to save to yet" error.
+#[test]
+fn cancelling_the_save_as_dialog_changes_nothing_and_sets_no_error() {
+    let mut app = CalcApp::new();
+    app.set_cell("A1", "hello").unwrap();
+    let mut backend = backend_with_no_dialog_surface();
+    app.handle(ctrl_shift('s'), &mut backend);
+    assert!(
+        app.view().error.is_none(),
+        "a cancelled dialog should not report an error: {:?}",
+        app.view().error
+    );
+    assert!(
+        app.is_dirty(),
+        "a cancelled Save As must not clear the dirty marker"
+    );
+    assert_eq!(app.cell_text("A1"), "hello");
+}
+
+/// Ctrl+Shift+S through the real in-canvas file picker, typing a `.csv`
+/// destination and confirming it: `file.saveAs` routes by extension
+/// (`gridcraft cmd::file::save`'s own doc), so the picked path should
+/// come back as real CSV text, not an `.xlsx` workbook under a
+/// misleading name.
+#[test]
+fn save_as_to_csv_through_the_file_picker_writes_real_csv() {
+    let scratch = std::env::temp_dir()
+        .join(format!("quadracalc-save-as-csv-{}.csv", std::process::id()));
+    let mut app = CalcApp::new();
+    app.set_cell("A1", "hello").unwrap();
+    let driver: TuiDriver<CalcApp> = TuiDriver::new(app, 80, 20);
+    let mut driver = driver;
+    // The picker's query field reads typed characters off
+    // `UiEvent::KeyPressed`'s `Key::Char`, never `UiEvent::CharTyped` —
+    // see `quadraui::compose::path_picker::PathPicker::handle_event`'s
+    // own doc. It also seeds the query from `opts.initial_filename`
+    // (`CalcApp::save_as_with_dialog` passes the workbook's own display
+    // title, "Book1" here) — clear that first, or the typed path lands
+    // appended onto it instead of replacing it.
+    let backspaces = (0..16).map(|_| UiEvent::KeyPressed {
+        key: Key::Named(NamedKey::Backspace),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    let typed = scratch.to_str().unwrap().chars().map(|c| UiEvent::KeyPressed {
+        key: Key::Char(c),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    let confirm = std::iter::once(UiEvent::KeyPressed {
+        key: Key::Named(NamedKey::Enter),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    });
+    driver.queue_dialog_events(backspaces.chain(typed).chain(confirm));
+    driver.dispatch(ctrl_shift('s'));
+
+    assert!(scratch.exists(), "Save As should have written {scratch:?}");
+    let contents = std::fs::read_to_string(&scratch).expect("read back the saved csv");
+    assert!(
+        contents.contains("hello"),
+        "the saved csv should contain the cell's text: {contents:?}"
+    );
+    assert!(
+        !contents.starts_with("PK"),
+        "a .csv destination should never come back as a zipped xlsx: {contents:?}"
+    );
+
+    let _ = std::fs::remove_file(&scratch);
 }
