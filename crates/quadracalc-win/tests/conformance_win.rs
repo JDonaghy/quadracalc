@@ -24,7 +24,7 @@ mod scenarios;
 
 use quadraui::win::testing::WinDriver;
 
-use quadracalc_core::CalcApp;
+use quadracalc_core::{CalcApp, agent};
 
 // Win-GUI's native unit is the pixel, like GTK's — see
 // `quadracalc-gtk`'s own `tests/conformance_gtk.rs` for the sizing
@@ -60,6 +60,41 @@ fn win_cut_paste() {
 fn win_switch_sheets() {
     let mut driver = WinDriver::new(CalcApp::with_sample().unwrap(), W, H);
     scenarios::switch_sheets(&mut driver);
+}
+
+#[test]
+fn win_open_menu_and_quit() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::open_menu_and_quit(&mut driver);
+}
+
+#[test]
+fn win_open_formulas_menu_opens_function_picker() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::open_formulas_menu_opens_function_picker(&mut driver);
+}
+
+#[test]
+fn win_home_menu_has_grouped_submenus_with_shortcut_hints() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
+}
+
+/// Ignored, for the same reason `quadracalc-gtk`'s and `quadracalc-mac`'s
+/// own runners ignore their twins: clicking "Save" now runs
+/// `CalcApp::save_as_with_dialog`, which calls `backend.services().
+/// show_file_save_dialog` — on Windows a real `IFileSaveDialog` COM call
+/// (`quadraui::win::services`'s own `win_show_save_dialog`) that blocks on
+/// native UI. `WinDriver` offers no hook to substitute or observe that
+/// call headlessly. The TUI side
+/// (`tui_menu_save_with_no_file_opens_save_as`) and the dialog-driven
+/// scenarios in `quadracalc-core`'s own `tests/conformance_tui.rs` cover
+/// the behaviour this would have.
+#[test]
+#[ignore = "clicking Save reaches a real IFileSaveDialog COM call; WinDriver offers no headless hook"]
+fn win_menu_save_with_no_file_opens_save_as() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::menu_save_with_no_file_opens_save_as(&mut driver);
 }
 
 #[test]
@@ -144,6 +179,43 @@ fn win_ctrl_q_quits_a_clean_workbook() {
 fn win_menu_quit_asks_first_with_unsaved_changes() {
     let mut driver = WinDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_quit_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn win_menu_close_asks_first_with_unsaved_changes() {
+    let mut driver = WinDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::menu_close_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn win_menu_close_on_a_second_book_leaves_the_first_open() {
+    let mut driver = WinDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::menu_close_on_a_second_book_leaves_the_first_open(&mut driver);
+}
+
+#[test]
+fn win_quit_with_two_dirty_books_asks_twice() {
+    let mut driver = WinDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::quit_with_two_dirty_books_asks_twice(&mut driver);
+}
+
+#[test]
+fn win_window_close_asks_first_with_unsaved_changes() {
+    let mut driver = WinDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::window_close_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn win_launch_without_path_shows_blank_book() {
+    let args = agent::parse_args(std::iter::empty()).unwrap();
+    let mut driver = WinDriver::new(CalcApp::from_args(&args).unwrap(), W, H);
+    scenarios::launch_without_path_shows_blank_book(&mut driver);
+}
+
+#[test]
+fn win_remove_duplicates_reports_count() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::remove_duplicates_reports_count(&mut driver);
 }
 
 /// Ignored: `WinDriver::scroll_at` sends `lines × line_height` as the wheel
