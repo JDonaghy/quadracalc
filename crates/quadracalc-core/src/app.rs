@@ -3945,6 +3945,36 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// `is_dirty` only ever sees the active document (`Session::doc`), so
+    /// a second, inactive book's own unsaved changes must still surface
+    /// through `CalcApp::dirty_books` (`Self::request_quit`'s sweep) —
+    /// `file.new` makes the second book active without clearing the
+    /// first book's dirty flag, the gap `CalcApp::dirty_books` exists to
+    /// close.
+    #[test]
+    fn dirty_books_includes_a_dirty_book_that_is_no_longer_active() {
+        let mut app = CalcApp::new();
+        app.set_cell("A1", "x").unwrap();
+        assert!(app.is_dirty(), "cell.set should mark book1 dirty");
+
+        app.execute("file.new", json!({})).unwrap();
+        assert!(
+            !app.is_dirty(),
+            "the freshly created second book should be clean, and now active"
+        );
+
+        let dirty = app.dirty_books();
+        assert_eq!(
+            dirty.len(),
+            1,
+            "only the first, inactive book has unsaved changes: {dirty:?}"
+        );
+        assert!(
+            dirty[0].1.starts_with("Book1"),
+            "the dirty book reported should be the first one, not the active second: {dirty:?}"
+        );
+    }
+
     /// `save()` on a never-saved workbook opens the save dialog instead
     /// of erroring; with no dialog surface wired, that dialog cancels
     /// immediately (`TuiBackend`'s own "no surface" contract), so this
