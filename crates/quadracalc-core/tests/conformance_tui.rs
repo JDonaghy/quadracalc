@@ -16,6 +16,7 @@
 #[path = "conformance/mod.rs"]
 mod scenarios;
 
+use quadraui::testing::ConformanceDriver;
 use quadraui::tui::testing::TuiDriver;
 use quadraui::{Key, Modifiers, NamedKey, UiEvent};
 
@@ -187,6 +188,12 @@ fn tui_menu_quit_asks_first_with_unsaved_changes() {
 }
 
 #[test]
+fn tui_menu_close_asks_first_with_unsaved_changes() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 100, 30);
+    scenarios::menu_close_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
 fn tui_launch_without_path_shows_blank_book() {
     let args = agent::parse_args(std::iter::empty()).unwrap();
     let mut driver = TuiDriver::new(CalcApp::from_args(&args).unwrap(), 80, 20);
@@ -199,7 +206,7 @@ fn tui_remove_duplicates_reports_count() {
     scenarios::remove_duplicates_reports_count(&mut driver);
 }
 
-/// TUI-only (issue #70): GTK's native file dialog can't be driven
+/// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`
 /// through `TuiDriver`'s in-canvas `FilePicker` instead, the one place
@@ -243,7 +250,7 @@ fn save_as_new_book_through_file_picker() {
     let _ = std::fs::remove_file(&scratch);
 }
 
-/// TUI-only (issue #70) for the same reason as
+/// TUI-only for the same reason as
 /// `save_as_new_book_through_file_picker` above: Ctrl+O on a blank book
 /// opens `file.open`'s dialog; typing a filename to filter the picker's
 /// own directory listing down to a single match and confirming it loads
@@ -282,6 +289,55 @@ fn open_through_file_picker_shows_cell() {
             "a known cell from the opened file should be on screen: {}",
             driver.screen()
         );
+    }));
+    let _ = std::fs::remove_file(&scratch);
+    result.unwrap();
+}
+
+/// TUI-only for the same reason as `save_as_new_book_through_file_picker`
+/// above: clicking "Save" in the quit-confirmation dialog on a
+/// never-saved book runs `CalcApp::save`, which opens the real Save As
+/// file dialog since there's no path yet — a real dialog-backed call
+/// `GtkDriver` has no hook to drive headless.
+///
+/// Scripts the Save As dialog's own events through `queue_dialog_events`
+/// *before* clicking "Save": `MessageDialog::handle_event`'s own
+/// `Save`-button click resolves `QuitOutcome::Save` and runs `save`
+/// synchronously inside that one `click_text` call, which is also where
+/// the nested Save As dialog opens and resolves — same single-dispatch
+/// shape `save_as_new_book_through_file_picker` relies on for Ctrl+S.
+#[test]
+fn save_from_quit_dialog_writes_file() {
+    let scratch = std::env::temp_dir().join(format!(
+        "quadracalc-quit-dialog-save-{}.xlsx",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&scratch);
+
+    let mut driver: TuiDriver<CalcApp> = TuiDriver::new(CalcApp::new(), 80, 20);
+    driver.dispatch(key_char('x'));
+    driver.dispatch(named(NamedKey::Enter));
+
+    let backspaces = (0..16).map(|_| named(NamedKey::Backspace));
+    driver.queue_dialog_events(
+        backspaces
+            .chain(scratch.to_str().unwrap().chars().map(key_char))
+            .chain(std::iter::once(named(NamedKey::Enter))),
+    );
+    driver.dispatch(ctrl('q'));
+    assert!(
+        driver.screen_contains("unsaved changes"),
+        "the quit dialog should be open: {}",
+        driver.screen()
+    );
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        driver.click_text("Save");
+        assert!(
+            driver.exited(),
+            "Save should write the file and then quit"
+        );
+        assert!(scratch.exists(), "Save should have written {scratch:?}");
     }));
     let _ = std::fs::remove_file(&scratch);
     result.unwrap();

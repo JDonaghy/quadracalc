@@ -54,6 +54,7 @@ use crate::formula_bar::{self, Bands};
 use crate::function_picker::{self, FunctionPicker, Outcome as FunctionPickerOutcome};
 use crate::menu;
 use crate::palette::{CommandPalette, Outcome as PaletteOutcome};
+use crate::quit_dialog::{QuitDialog, QuitOutcome};
 use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
@@ -165,14 +166,15 @@ pub struct CalcApp {
     /// The formula bar's own [`TextField`] state — its caret and a
     /// pointer drag in progress — while the formula bar owns the edit.
     formula_state: TextFieldState,
-    /// A quit was asked for with unsaved changes and the status bar is
-    /// asking for a second one: the workbook revision it warned about —
-    /// see [`CalcApp::request_quit`].
-    quit_armed: Option<u64>,
+    /// The Save/Don't Save/Cancel confirmation while it's open — asked
+    /// before discarding a dirty workbook, whether that's Ctrl/Cmd+Q,
+    /// File › Quit, `UiEvent::WindowClose`, or the engine's own
+    /// `Dialog("saveChanges", ..)` request (see `crate::quit_dialog`'s
+    /// module doc and [`CalcApp::request_quit`]). Modal exactly like
+    /// `palette`: every event routes here instead of the grid while
+    /// `Some`.
+    quit_dialog: Option<QuitDialog>,
 }
-
-/// What the status bar says when a quit would lose unsaved changes.
-pub const UNSAVED_QUIT_WARNING: &str = "Unsaved changes: quit again to discard them, or save first";
 
 /// Everything `render` needs, rebuilt after every command or cursor move.
 #[derive(Debug, Clone, Default)]
@@ -307,7 +309,7 @@ impl CalcApp {
             context_menu_state: ContextMenuState::default(),
             wheel_carry: (0.0, 0.0),
             formula_state: TextFieldState::default(),
-            quit_armed: None,
+            quit_dialog: None,
         }
     }
 
@@ -553,12 +555,11 @@ impl CalcApp {
         std::mem::take(&mut self.session.ui_requests)
     }
 
-    /// Set (or clear) the status-bar line — `self.error`'s own doc
-    /// explains why that field is the one shared slot for this even
-    /// though it isn't always a real error (`UNSAVED_QUIT_WARNING`
-    /// already used it that way before this existed). `ui_requests::drain`'s
-    /// way of surfacing an engine `Message` or an unhandled `Dialog`
-    /// kind without reaching into a private field from outside `app.rs`.
+    /// Set (or clear) the status-bar line — `self.error` is the one
+    /// shared slot for this, even though it isn't always a real error.
+    /// `ui_requests::drain`'s way of surfacing an engine `Message` or an
+    /// unhandled `Dialog` kind without reaching into a private field
+    /// from outside `app.rs`.
     pub(crate) fn set_status(&mut self, text: Option<String>) {
         self.error = text;
     }
@@ -1719,6 +1720,14 @@ impl AppLogic for CalcApp {
                 widget: Box::new(menu.clone()),
             });
         }
+        // The quit-confirmation dialog is the most modal overlay this app
+        // has (`handle`'s own routing intercepts every event while it's
+        // open, ahead of the palette and everything else above), so it
+        // paints last — topmost over all of it, including an open menu
+        // dropdown, the same "overlay paints last" rule as the palette.
+        if let Some(dialog) = &self.quit_dialog {
+            dialog.render(&mut layout, backend);
+        }
         let _ = layout.draw(backend);
         // The one thing the bar above can't carry: an open dropdown's
         // actual cascade. `AppMenu::handle_ui_event` puts an open
@@ -1733,12 +1742,44 @@ impl AppLogic for CalcApp {
 
     fn handle(&mut self, event: UiEvent, backend: &mut dyn Backend) -> Reaction {
         self.error = None;
-        // A pending "quit without saving?" is answered "no" by any key
-        // other than the quit chord itself.
-        if matches!(event, UiEvent::KeyPressed { .. } | UiEvent::CharTyped(_))
-            && !Self::is_quit_chord(&event)
-        {
-            self.quit_armed = None;
+        // The quit-confirmation dialog is modal exactly like the palette
+        // below: while it's open, every key and click goes to it, and
+        // nothing else in `handle` runs.
+        if let Some(dialog) = self.quit_dialog.as_mut() {
+            if matches!(event, UiEvent::WindowResized { .. }) {
+                self.refresh(backend);
+                return Reaction::Continue;
+            }
+            return match dialog.handle_event(&event, backend) {
+                QuitOutcome::Changed => Reaction::Redraw,
+                QuitOutcome::Cancel => {
+                    self.quit_dialog = None;
+                    self.refresh(backend);
+                    Reaction::Redraw
+                }
+                QuitOutcome::DontSave => {
+                    self.quit_dialog = None;
+                    Reaction::Exit
+                }
+                QuitOutcome::Save => {
+                    self.quit_dialog = None;
+                    if let Err(e) = self.save(backend) {
+                        self.error = Some(e.to_string());
+                        self.refresh(backend);
+                        return Reaction::Redraw;
+                    }
+                    if self.is_dirty() {
+                        // `save` opened its own Save As dialog (a
+                        // never-saved book) and the user cancelled it, or
+                        // the engine still has no path — either way stay
+                        // open rather than quitting with unsaved changes.
+                        self.refresh(backend);
+                        return Reaction::Redraw;
+                    }
+                    Reaction::Exit
+                }
+                QuitOutcome::Ignored => Reaction::Continue,
+            };
         }
         // The palette is modal: while it's open, every key goes to it
         // (its own doc: "intercept ALL mouse and keyboard events when
@@ -1891,6 +1932,17 @@ impl AppLogic for CalcApp {
         // unsaved changes — outside an active edit, and ahead of the find
         // panel so it works while the panel has the keyboard.
         if self.grid.editing.is_none() && Self::is_quit_chord(&event) {
+            return self.request_quit(backend);
+        }
+        // The window-manager/OS close button (the "×", Alt-F4, Cmd+W's
+        // platform-native equivalent) asks the same way. quadraui's own
+        // GTK/Windows runners treat any reaction other than `Exit` as a
+        // veto and leave the window open (`UiEvent::WindowClose`'s own
+        // doc) — opening the confirmation dialog here and returning
+        // `Reaction::Redraw` keeps the window up exactly as if the close
+        // had been cancelled, and a later `Reaction::Exit` from the
+        // dialog's own Save/Don't Save still closes it for real.
+        if matches!(event, UiEvent::WindowClose) {
             return self.request_quit(backend);
         }
         // Ctrl+F / Ctrl+H (Cmd on macOS) open find / find-and-replace
@@ -2799,19 +2851,29 @@ impl CalcApp {
         )
     }
 
-    /// Quit — at once with nothing unsaved; otherwise the first request
-    /// only warns in the status bar, and a second one (Ctrl+Q, or File ›
-    /// Quit) quits without saving, provided no key was pressed and the
-    /// workbook didn't change in between.
+    /// Quit — at once with nothing unsaved; otherwise open the
+    /// Save/Don't Save/Cancel confirmation (`self.quit_dialog`) and let
+    /// `handle`'s own routing of it (above) resolve the actual quit.
     fn request_quit(&mut self, backend: &mut dyn Backend) -> Reaction {
-        let revision = self.session.doc().map(|d| d.revision).ok();
-        if !self.is_dirty() || (self.quit_armed.is_some() && self.quit_armed == revision) {
+        if !self.is_dirty() {
             return Reaction::Exit;
         }
-        self.quit_armed = revision;
-        self.error = Some(UNSAVED_QUIT_WARNING.into());
+        let title = self
+            .session
+            .doc()
+            .map(|d| d.display_title())
+            .unwrap_or_default();
+        self.open_quit_dialog(&title);
         self.refresh(backend);
         Reaction::Redraw
+    }
+
+    /// Open the quit-confirmation dialog titled for `title` — shared by
+    /// [`Self::request_quit`] and `crate::ui_requests::drain`'s own
+    /// `Dialog("saveChanges", ..)` handling, since both ask about the
+    /// same dirty workbook the same way.
+    pub(crate) fn open_quit_dialog(&mut self, title: &str) {
+        self.quit_dialog = Some(QuitDialog::open(title));
     }
 
     /// A key that reads as an app shortcut rather than text or field
@@ -3658,6 +3720,26 @@ mod tests {
         let mut app = CalcApp::new();
         let mut b = backend();
         app.run_command_id("file.options", &mut b);
+        assert!(app.session.ui_requests.is_empty());
+    }
+
+    /// `file.close`'s own `Dialog("saveChanges", {title})` (pushed when
+    /// the active document is dirty and `force` isn't set) opens the
+    /// same confirmation `Ctrl+Q`/File › Quit do — `ui_requests::drain`'s
+    /// `"saveChanges"` arm, not the engine's own id-specific handling
+    /// `request_quit` has.
+    #[test]
+    fn file_close_save_changes_request_opens_the_quit_dialog() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.set_cell("A1", "x").unwrap();
+        assert!(app.is_dirty());
+
+        app.run_command_id("file.close", &mut b);
+        assert!(
+            app.quit_dialog.is_some(),
+            "file.close's saveChanges request should have opened the quit dialog"
+        );
         assert!(app.session.ui_requests.is_empty());
     }
 

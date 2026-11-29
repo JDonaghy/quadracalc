@@ -11,8 +11,8 @@
 //! command runs (and from `CalcApp::open_path`, for `file.open`'s own
 //! `warnings`).
 //!
-//! `CalcApp::open_with_dialog`/`save_as_with_dialog` (issue #70) already
-//! answer `Dialog("open")`/`Dialog("saveAs")` themselves, inline, the
+//! `CalcApp::open_with_dialog`/`save_as_with_dialog` already answer
+//! `Dialog("open")`/`Dialog("saveAs")` themselves, inline, the
 //! moment they run `file.open`/`file.saveAs` with no path — that request
 //! never reaches `session.ui_requests` at all, since
 //! `CalcApp::command_wants_dialog` truncates it straight back off the
@@ -76,10 +76,10 @@ fn humanize_field(field: &str) -> String {
 ///     the same as `CalcApp::open_with_dialog`/`save_as_with_dialog`
 ///     (see this module's own doc for why a request of either kind
 ///     essentially never actually reaches here).
-///   - `"saveChanges"` is a placeholder: today's two-press
-///     `UNSAVED_QUIT_WARNING`, kept exactly as `CalcApp::request_quit`
-///     already shows it, until a real Save/Don't Save/Cancel dialog
-///     replaces it.
+///   - `"saveChanges"` opens the same Save/Don't Save/Cancel
+///     confirmation `CalcApp::request_quit` does
+///     (`CalcApp::open_quit_dialog`) — the engine's own way of asking
+///     before e.g. `file.close` discards a dirty workbook.
 ///   - Anything else reports `"‹kind› is not available yet"` instead of
 ///     silently doing nothing.
 ///
@@ -91,7 +91,7 @@ pub(crate) fn drain(app: &mut CalcApp, backend: &mut dyn Backend) {
     for request in app.take_ui_requests() {
         match request {
             UiRequest::Message(text) => app.set_status(Some(text)),
-            UiRequest::Dialog(kind, _payload) => match kind.as_str() {
+            UiRequest::Dialog(kind, payload) => match kind.as_str() {
                 "open" => {
                     if let Err(e) = app.open_with_dialog(backend) {
                         app.set_status(Some(e.to_string()));
@@ -103,7 +103,11 @@ pub(crate) fn drain(app: &mut CalcApp, backend: &mut dyn Backend) {
                     }
                 }
                 "saveChanges" => {
-                    app.set_status(Some(crate::app::UNSAVED_QUIT_WARNING.to_string()));
+                    let title = payload
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    app.open_quit_dialog(title);
                 }
                 other => {
                     app.set_status(Some(format!("\"{other}\" is not available yet")));

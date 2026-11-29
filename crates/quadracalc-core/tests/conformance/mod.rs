@@ -690,9 +690,10 @@ pub fn shortcuts_work_while_the_find_panel_has_the_keyboard<D: ConformanceDriver
 }
 
 /// Quitting takes Ctrl+Q (Cmd+Q): a bare `q` types into a cell and
-/// Escape never quits; with unsaved changes the first Ctrl+Q only warns
-/// and a second one in a row quits. Needs a blank `CalcApp::new()` as
-/// its fixture.
+/// Escape never quits; with unsaved changes Ctrl+Q opens a Save/Don't
+/// Save/Cancel confirmation instead of quitting outright. Cancel leaves
+/// the workbook open; Don't Save discards the change and quits. Needs a
+/// blank `CalcApp::new()` as its fixture.
 pub fn ctrl_q_quits_and_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(
     d: &mut D,
 ) {
@@ -707,30 +708,66 @@ pub fn ctrl_q_quits_and_asks_first_with_unsaved_changes<D: ConformanceDriver + D
     assert!(!d.exited(), "Escape must not quit");
 
     ConformanceDriver::ctrl_char(d, 'q');
-    assert!(!d.exited(), "unsaved changes: the first Ctrl+Q only warns");
-    assert!(d.screen_has("Unsaved changes"));
-    // Another key in between answers the warning with "no".
-    ConformanceDriver::press_named(d, NamedKey::Down);
+    assert!(
+        !d.exited(),
+        "unsaved changes open a confirmation dialog instead of quitting"
+    );
+    assert!(d.screen_has("unsaved changes"));
+    assert!(d.screen_has("Don't Save"));
+    assert!(d.screen_has("Cancel"));
+
+    d.click_text("Cancel");
+    assert!(!d.exited(), "Cancel must leave the workbook open");
+    assert!(
+        !d.screen_has("Don't Save"),
+        "Cancel should have closed the dialog"
+    );
+
     ConformanceDriver::ctrl_char(d, 'q');
-    assert!(!d.exited(), "a key in between re-arms the warning");
-    assert!(d.screen_has("Unsaved changes"));
-    ConformanceDriver::ctrl_char(d, 'q');
-    assert!(d.exited(), "a second Ctrl+Q in a row quits");
+    d.click_text("Don't Save");
+    assert!(d.exited(), "Don't Save discards the change and quits");
 }
 
-/// File › Quit asks first with unsaved changes too, and a second File ›
-/// Quit (no key pressed, nothing changed) quits. Needs a blank
+/// File › Quit asks first with unsaved changes too, the same
+/// Save/Don't Save/Cancel confirmation Ctrl+Q opens. Needs a blank
 /// `CalcApp::new()` as its fixture.
 pub fn menu_quit_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(d: &mut D) {
     d.type_text("x");
     ConformanceDriver::press_named(d, NamedKey::Enter);
     d.click_text("File");
     d.click_text("Quit");
-    assert!(!d.exited(), "unsaved changes: the first Quit only warns");
-    assert!(d.screen_has("Unsaved changes"));
+    assert!(
+        !d.exited(),
+        "unsaved changes open a confirmation dialog instead of quitting"
+    );
+    assert!(d.screen_has("unsaved changes"));
+    d.click_text("Don't Save");
+    assert!(d.exited(), "Don't Save discards the change and quits");
+}
+
+/// File › Close asks first with unsaved changes too, through the
+/// engine's own `Dialog("saveChanges", ..)` request rather than
+/// `CalcApp::request_quit`'s id-specific handling — `file.close` is a
+/// plain catalog command (`gridcraft_engine::catalog::CATALOG`), not one
+/// `run_command_id` special-cases, so this exercises
+/// `crate::ui_requests::drain`'s own `"saveChanges"` arm instead. This
+/// app has no multi-document/multi-window model, so "Don't Save" here
+/// resolves the same way quitting does (`Reaction::Exit`) rather than
+/// closing one document and leaving another open — there is never
+/// another document to fall back to. Needs a blank `CalcApp::new()` as
+/// its fixture.
+pub fn menu_close_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
     d.click_text("File");
-    d.click_text("Quit");
-    assert!(d.exited(), "a second Quit quits");
+    d.click_text("Close");
+    assert!(
+        !d.exited(),
+        "unsaved changes open a confirmation dialog instead of closing"
+    );
+    assert!(d.screen_has("unsaved changes"));
+    d.click_text("Don't Save");
+    assert!(d.exited(), "Don't Save discards the change and closes");
 }
 
 /// With nothing unsaved, Ctrl+Q (Cmd+Q) quits at once. Needs a blank
@@ -886,9 +923,9 @@ pub fn launch_without_path_shows_blank_book<D: ConformanceDriver>(d: &mut D) {
 
 /// Running "Remove Duplicates" from the palette on a selection with one
 /// duplicate row shows the engine's own `removed` count in the status
-/// bar (issue #72) — before this, `run_command_id`'s generic dispatch
-/// arm threw every command's result away, so the row vanished with
-/// nothing to show for it. Needs a blank `CalcApp::new()` as its
+/// bar — `run_command_id`'s generic dispatch arm summarises a known
+/// count field from the command's result (`crate::ui_requests::summarize_result`)
+/// rather than discarding it. Needs a blank `CalcApp::new()` as its
 /// fixture.
 pub fn remove_duplicates_reports_count<D: ConformanceDriver + DriverInput>(d: &mut D) {
     d.type_text("dup");
