@@ -1141,3 +1141,34 @@ pub fn backspace_clears_and_starts_editing<D: ConformanceDriver + DriverInput>(d
         "Backspace should have cleared the old value, not left it underneath the new edit"
     );
 }
+
+/// A rejected commit — a malformed formula the engine's own `cell.set`
+/// turns down, e.g. an unbalanced `=SUM(A1:A3))` — keeps the typed text
+/// in the editor and the engine's rejection message in the status bar,
+/// rather than discarding the input (`CalcApp::apply_grid_event`'s own
+/// `CellGridEvent::CellEditCommitted` arm). Escape then cancels that
+/// reopened edit normally, landing on the cell the edit was for rather
+/// than wherever the rejected Enter would have moved to. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn rejected_formula_stays_in_editor<D: ConformanceDriver>(d: &mut D) {
+    d.press_named(NamedKey::Right);
+    d.press_named(NamedKey::Down); // B2
+    d.type_text("=SUM(A1:A3))");
+    d.press_named(NamedKey::Enter);
+
+    assert!(
+        d.screen_has("=SUM(A1:A3))"),
+        "a rejected commit should keep the typed formula in the editor, not throw it away"
+    );
+    assert!(
+        d.screen_has("unexpected"),
+        "the engine's own rejection message should land in the status bar"
+    );
+
+    d.press_named(NamedKey::Escape);
+    assert!(
+        d.screen_has("B2"),
+        "Escape should cancel the reopened edit with the cursor still on B2, \
+         not wherever the rejected Enter's own move would have landed"
+    );
+}

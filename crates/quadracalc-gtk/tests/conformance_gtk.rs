@@ -223,6 +223,12 @@ fn gtk_backspace_clears_and_starts_editing() {
     scenarios::backspace_clears_and_starts_editing(&mut driver);
 }
 
+#[test]
+fn gtk_rejected_formula_stays_in_editor() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::rejected_formula_stays_in_editor(&mut driver);
+}
+
 /// Ignored: `GtkDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,
