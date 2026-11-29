@@ -2255,18 +2255,12 @@ impl AppLogic for CalcApp {
         }
         // Delete clears the whole selection's contents — the same
         // `edit.clearContents` the context menu's "Clear Contents" item
-        // runs (`run_command_id`'s generic arm: `sync_selection` then a
-        // bare `execute`), so a Shift-extended range clears exactly like
-        // a menu click on it would, and GridCraft's own catalog shortcut
-        // for this id is `Delete` too. Outside an active edit — while one
-        // is in progress, Delete reaches the edit buffer instead, through
-        // `CellGrid`'s own generic text-editor fallback below
-        // (`EditOp::DeleteForward`), the same path Backspace/typing takes
-        // mid-edit — and outside the formula bar for the same reason (a
-        // literal Delete there should edit its own text, not the sheet).
-        // Only with no modifiers held, so Ctrl+Delete/Shift+Delete etc.
-        // stay free for the grid or a future shortcut instead of silently
-        // clearing the selection.
+        // runs, so a Shift-extended range clears exactly like a menu
+        // click on it would, and GridCraft's own catalog shortcut for
+        // this id is `Delete` too. Guarded to outside an active edit and
+        // the formula bar, so a literal Delete there edits text instead
+        // of the sheet, and to no modifiers, so Ctrl+Delete/Shift+Delete
+        // etc. stay free for the grid or a future shortcut.
         if self.grid.editing.is_none()
             && !self.formula_focused
             && let UiEvent::KeyPressed { key, modifiers, .. } = &event
@@ -2288,8 +2282,12 @@ impl AppLogic for CalcApp {
         // explicit `range` rather than going through `sync_selection`, so
         // a Shift-extended selection's other cells are untouched; it's
         // still its own undo step, same as any other `edit.clearContents`
-        // call. Same "outside an active edit, no modifiers" guard as
-        // Delete above.
+        // call. `start_editing` leaves `selection_anchor` as-is, so a
+        // Shift-extended range stays selected around the one cell now
+        // being edited — Excel does the same, and committing with Enter
+        // afterwards advances within that range like any other edit.
+        // Same "outside an active edit, no modifiers" guard as Delete
+        // above.
         if self.grid.editing.is_none()
             && !self.formula_focused
             && let UiEvent::KeyPressed { key, modifiers, .. } = &event
