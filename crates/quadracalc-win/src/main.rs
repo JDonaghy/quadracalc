@@ -8,14 +8,19 @@
 //! app commands it registers and the transport it binds.
 
 /// Titlebar/taskbar icon, rendered from `assets/app-icon/quadracalc.svg` —
-/// see that directory's README for the regeneration commands. Embedded
+/// see `assets/app-icon/README.md` for the regeneration commands. Embedded
 /// rather than loaded from disk so the icon shows up even when the binary
 /// is run from outside the repo, mirroring `quadracalc-mac`'s
-/// `APP_ICON_PNG`. `win::RunConfig::with_app_icon` decodes via WIC, which
-/// sniffs the container format from content, so the multi-size `.ico`
-/// bytes work directly — no separate PNG extraction needed.
+/// `APP_ICON_PNG`. A single flat PNG, not the multi-size `quadracalc.ico`:
+/// `win::RunConfig::with_app_icon` decodes via WIC's `decode_hicon`, which
+/// only ever calls `GetFrame(0)` and sends that one frame for both
+/// `ICON_BIG` and `ICON_SMALL` — `ImageSource` carries no separate
+/// small-size variant, so a multi-frame `.ico` would silently render from
+/// whichever size happens to be stored first (the 16×16 entry, stretched)
+/// rather than the crisp artwork this is meant to show.
 #[cfg(target_os = "windows")]
-const APP_ICON: &[u8] = include_bytes!("../../../assets/app-icon/quadracalc.ico");
+const APP_ICON: &[u8] =
+    include_bytes!("../../../assets/icons/hicolor/512x512/apps/io.github.jdonaghy.quadracalc.png");
 
 #[cfg(target_os = "windows")]
 fn run_config() -> quadraui::win::RunConfig {
