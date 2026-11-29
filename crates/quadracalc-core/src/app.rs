@@ -57,6 +57,7 @@ use crate::palette::{CommandPalette, Outcome as PaletteOutcome};
 use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
+use crate::ui_requests;
 
 /// Rows in the demo sheet — far more than any terminal or window shows at
 /// once, so scrolling to a distant row exercises `CellGrid`'s own
@@ -493,9 +494,31 @@ impl CalcApp {
     }
 
     /// `file.open`: load `path` into the session, replacing whatever
-    /// `new()`/`with_sample()` seeded it with.
+    /// `new()`/`with_sample()` seeded it with. Surfaces the result's own
+    /// `warnings` (`gridcraft cmd::file::open`'s own doc — a lossy
+    /// import, e.g. a feature `.xls`/`.ods` can't represent, or a
+    /// malformed row a `.csv` tolerated by discarding) through the
+    /// status line, the same slot an error would use, since `open_path`
+    /// has no `backend` to show a dialog with. The engine also queues
+    /// most of the same text as a `UiRequest::Message` (`open`'s own
+    /// doc: every warning but its own "decrypted" notice, already
+    /// joined into one string) — read `warnings` here instead and
+    /// discard that queued copy unread, rather than showing both and
+    /// saying everything twice; opening with a path always supplies
+    /// one, so there's never a `Dialog` request to lose by discarding
+    /// it unread (only a path-less call ever queues one — see
+    /// `open_with_dialog`).
     pub fn open_path(&mut self, path: &str) -> anyhow::Result<()> {
-        self.execute("file.open", json!({ "path": path }))?;
+        let result = self.execute("file.open", json!({ "path": path }))?;
+        self.take_ui_requests();
+        let warnings: Vec<&str> = result
+            .get("warnings")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !warnings.is_empty() {
+            self.error = Some(warnings.join("\n\n"));
+        }
         Ok(())
     }
 
@@ -520,6 +543,24 @@ impl CalcApp {
     pub fn save_as(&mut self, path: &str) -> anyhow::Result<()> {
         self.execute("file.saveAs", json!({ "path": path }))?;
         Ok(())
+    }
+
+    /// Every `UiRequest` the engine has queued since the last drain,
+    /// removing them from `self.session.ui_requests` — `ui_requests::drain`'s
+    /// own way in, since that module lives outside `app.rs` and
+    /// `session` isn't `pub(crate)` itself.
+    pub(crate) fn take_ui_requests(&mut self) -> Vec<UiRequest> {
+        std::mem::take(&mut self.session.ui_requests)
+    }
+
+    /// Set (or clear) the status-bar line — `self.error`'s own doc
+    /// explains why that field is the one shared slot for this even
+    /// though it isn't always a real error (`UNSAVED_QUIT_WARNING`
+    /// already used it that way before this existed). `ui_requests::drain`'s
+    /// way of surfacing an engine `Message` or an unhandled `Dialog`
+    /// kind without reaching into a private field from outside `app.rs`.
+    pub(crate) fn set_status(&mut self, text: Option<String>) {
+        self.error = text;
     }
 
     /// True when running `id` with no parameters immediately queues a
@@ -563,7 +604,7 @@ impl CalcApp {
     /// it with the backend's own file-open dialog and, when a path was
     /// picked, re-run `file.open {path}` for real. A cancelled dialog
     /// leaves the current workbook untouched and raises no error.
-    fn open_with_dialog(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
+    pub(crate) fn open_with_dialog(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
         if !self.command_wants_dialog("file.open", "open")? {
             return Ok(());
         }
@@ -588,7 +629,7 @@ impl CalcApp {
     /// (`.csv`/`.tsv`/`.json`/`.html`/`.pdf`, `.xlsx` otherwise — see
     /// `gridcraft cmd::file::save`'s own doc). A cancelled dialog leaves
     /// the workbook untouched and raises no error.
-    fn save_as_with_dialog(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
+    pub(crate) fn save_as_with_dialog(&mut self, backend: &mut dyn Backend) -> anyhow::Result<()> {
         if !self.command_wants_dialog("file.saveAs", "saveAs")? {
             return Ok(());
         }
@@ -3206,6 +3247,15 @@ impl CalcApp {
         // `KeyPressed` arms entirely and lands here instead, so this
         // arm is that shortcut's only path to the engine on that
         // platform.
+        // The generic arm below is the only one that still runs a bare
+        // catalog command through `execute` and gets a real result
+        // back — every other arm already reports through its own
+        // `anyhow::Result<()>` — so it's the only one with a `Value` to
+        // summarise. `summary` is filled in there and shown only if
+        // nothing else (an error, or a `Message`/`Dialog` the
+        // `ui_requests::drain` call below answers) already claimed the
+        // status line this run.
+        let mut summary: Option<String> = None;
         let result = if id_str == "edit.paste" {
             clipboard::paste_from_system(self, backend)
         } else if id_str == "edit.copy" {
@@ -3226,10 +3276,14 @@ impl CalcApp {
         } else {
             self.sync_selection()
                 .and_then(|()| self.execute(id_str, json!({})))
-                .map(|_| ())
+                .map(|value| summary = ui_requests::summarize_result(&value))
         };
         if let Err(e) = result {
             self.error = Some(e.to_string());
+        }
+        ui_requests::drain(self, backend);
+        if self.error.is_none() {
+            self.error = summary;
         }
         self.refresh(backend);
         Reaction::Redraw
@@ -3580,6 +3634,57 @@ mod tests {
         let mut b = backend();
         assert!(app.save(&mut b).is_ok());
         assert!(!app.is_dirty());
+    }
+
+    /// `file.options` always queues `Dialog("options")` — a catalog id
+    /// `ui_requests::drain` has no special case for, so it falls to the
+    /// "not available yet" branch instead of silently doing nothing.
+    #[test]
+    fn an_unknown_dialog_kind_shows_the_not_available_message() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.run_command_id("file.options", &mut b);
+        assert_eq!(
+            app.error.as_deref(),
+            Some("\"options\" is not available yet")
+        );
+    }
+
+    /// Every `run_command_id` call drains `session.ui_requests` down to
+    /// empty, whether or not anything handled what was in it — nothing
+    /// should be left for the next command to misinterpret as its own.
+    #[test]
+    fn ui_requests_queue_is_empty_after_run_command_id() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.run_command_id("file.options", &mut b);
+        assert!(app.session.ui_requests.is_empty());
+    }
+
+    /// `file.open`'s own `warnings` land on the status line through
+    /// `open_path`, which has no `backend` to show a dialog with —
+    /// built from a hand-crafted CSV whose first column holds both a
+    /// day-first date (`13/02/2024`: 13 can't be a month) and a
+    /// month-first one (`02/25/2024`: 25 can't be a day), which the
+    /// engine's own CSV reader can't pick an order for and reports as
+    /// a `Conflict` (`gridcraft_xlsx::csv::date_warnings`), keeping
+    /// every value in that column as text instead of guessing wrong.
+    #[test]
+    fn opening_a_file_with_import_warnings_shows_them() {
+        let path = std::env::temp_dir().join(format!(
+            "quadracalc-import-warning-{}.csv",
+            std::process::id()
+        ));
+        std::fs::write(&path, "A,B\n13/02/2024,x\n02/25/2024,y\n").unwrap();
+
+        let mut app = CalcApp::new();
+        app.open_path(path.to_str().unwrap()).unwrap();
+        assert!(
+            app.error.is_some(),
+            "a CSV with a malformed quoted field should report an import warning"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

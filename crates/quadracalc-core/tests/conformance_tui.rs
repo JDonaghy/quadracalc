@@ -193,6 +193,12 @@ fn tui_launch_without_path_shows_blank_book() {
     scenarios::launch_without_path_shows_blank_book(&mut driver);
 }
 
+#[test]
+fn tui_remove_duplicates_reports_count() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::remove_duplicates_reports_count(&mut driver);
+}
+
 /// TUI-only (issue #70): GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`

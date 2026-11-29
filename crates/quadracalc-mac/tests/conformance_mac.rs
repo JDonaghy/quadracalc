@@ -189,3 +189,9 @@ fn mac_launch_without_path_shows_blank_book() {
     let mut driver = MacDriver::new(CalcApp::from_args(&args).unwrap(), W, H);
     scenarios::launch_without_path_shows_blank_book(&mut driver);
 }
+
+#[test]
+fn mac_remove_duplicates_reports_count() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::remove_duplicates_reports_count(&mut driver);
+}

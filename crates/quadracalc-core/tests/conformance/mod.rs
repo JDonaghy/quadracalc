@@ -883,3 +883,42 @@ pub fn launch_without_path_shows_blank_book<D: ConformanceDriver>(d: &mut D) {
          doesn't land on top of leftover demo content"
     );
 }
+
+/// Running "Remove Duplicates" from the palette on a selection with one
+/// duplicate row shows the engine's own `removed` count in the status
+/// bar (issue #72) — before this, `run_command_id`'s generic dispatch
+/// arm threw every command's result away, so the row vanished with
+/// nothing to show for it. Needs a blank `CalcApp::new()` as its
+/// fixture.
+pub fn remove_duplicates_reports_count<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("dup");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A1 = "dup"
+    d.type_text("dup");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A2 = "dup" (duplicate of A1)
+    d.type_text("unique");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A3 = "unique"
+
+    // Select A1:A3 — `data.removeDuplicates`'s own `range` defaults to
+    // the current selection.
+    ConformanceDriver::press_named(d, NamedKey::Up);
+    ConformanceDriver::press_named(d, NamedKey::Up);
+    ConformanceDriver::press_named(d, NamedKey::Up);
+    for _ in 0..2 {
+        d.dispatch(key_with(
+            Key::Named(NamedKey::Down),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ));
+    }
+
+    d.dispatch(ctrl_shift_p());
+    d.type_text("remove duplicates");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    assert!(
+        d.screen_has("Removed: 1"),
+        "the status bar should show the engine's own removed count"
+    );
+}
