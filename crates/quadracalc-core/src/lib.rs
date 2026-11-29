@@ -22,6 +22,7 @@ pub mod palette;
 mod sheet_view;
 mod sheets;
 mod sidebar;
+mod ui_requests;
 
 pub use address::{Address, column_label};
 pub use app::{CalcApp, Mode, View};

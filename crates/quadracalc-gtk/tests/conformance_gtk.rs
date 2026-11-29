@@ -178,6 +178,12 @@ fn gtk_launch_without_path_shows_blank_book() {
     scenarios::launch_without_path_shows_blank_book(&mut driver);
 }
 
+#[test]
+fn gtk_remove_duplicates_reports_count() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::remove_duplicates_reports_count(&mut driver);
+}
+
 /// Ignored: `GtkDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,
