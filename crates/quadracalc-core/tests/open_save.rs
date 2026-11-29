@@ -8,7 +8,7 @@
 
 use quadraui::tui::testing::TuiDriver;
 
-use quadracalc_core::CalcApp;
+use quadracalc_core::{CalcApp, agent};
 
 /// `examples/sample.xlsx`, a sibling of the workspace root.
 fn fixture_path() -> std::path::PathBuf {
@@ -109,8 +109,9 @@ fn opening_a_missing_file_reports_an_error_and_never_panics() {
 }
 
 #[test]
-fn opening_with_no_argument_keeps_the_sample_sheet() {
-    let mut app = CalcApp::new_for_path(None).unwrap();
+fn opening_with_the_sample_flag_loads_the_demo() {
+    let args = agent::parse_args(std::iter::once("--sample".to_string())).unwrap();
+    let mut app = CalcApp::from_args(&args).unwrap();
     assert_eq!(app.cell_text("A1"), "Item");
     assert_eq!(app.cell_input("B4"), "=SUM(B2:B3)");
 }

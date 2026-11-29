@@ -12,7 +12,7 @@ mod scenarios;
 
 use quadraui::gtk::testing::GtkDriver;
 
-use quadracalc_core::CalcApp;
+use quadracalc_core::{CalcApp, agent};
 
 /// GTK's native unit is the pixel, not the TUI cell — these are sized to
 /// comfortably fit the same `CalcApp` grid the TUI runner's 80×20/80×24
@@ -157,6 +157,13 @@ fn gtk_ctrl_q_quits_a_clean_workbook() {
 fn gtk_menu_quit_asks_first_with_unsaved_changes() {
     let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_quit_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn gtk_launch_without_path_shows_blank_book() {
+    let args = agent::parse_args(std::iter::empty()).unwrap();
+    let mut driver = GtkDriver::new(CalcApp::from_args(&args).unwrap(), W, H);
+    scenarios::launch_without_path_shows_blank_book(&mut driver);
 }
 
 /// Ignored: `GtkDriver::scroll_at` sends `lines × line_height` as the wheel

@@ -184,36 +184,50 @@ pub fn spawn_mcp_server(
     });
 }
 
-/// This process's own `--mcp` + path argument, shared by all four
-/// binaries so their accepted command line can't drift between them.
+/// This process's own `--mcp`/`--sample` + path argument, shared by all
+/// four binaries so their accepted command line can't drift between them.
 #[derive(Debug)]
 pub struct ParsedArgs {
     /// Whether `--mcp` was present anywhere in the argument list.
     pub mcp: bool,
+    /// Whether `--sample` was present anywhere in the argument list —
+    /// `CalcApp::from_args` loads the built-in demo workbook instead of
+    /// starting blank.
+    pub sample: bool,
     /// The last non-flag argument, if any — the workbook path to open
     /// via `file.open`.
     pub path: Option<String>,
 }
 
-/// Parses `[--mcp] [path]` out of `args` (a binary's own
+/// Parses `[--mcp] [--sample] [path]` out of `args` (a binary's own
 /// `std::env::args().skip(1)`). Unlike a bare `.nth(1)`, an
 /// unrecognised `--flag` (a typo like `--mpc`, or `--help`) is rejected
 /// outright instead of silently being treated as a file path — a
 /// workbook path starting with `--` is not a real-world case worth
 /// supporting at the expense of that error message.
+///
+/// `--sample` and a path are mutually exclusive — both name what the
+/// workbook should start as, so combining them is rejected rather than
+/// silently picking one.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<ParsedArgs, String> {
     let mut mcp = false;
+    let mut sample = false;
     let mut path = None;
     for arg in args {
         if arg == "--mcp" {
             mcp = true;
+        } else if arg == "--sample" {
+            sample = true;
         } else if arg.starts_with("--") {
             return Err(format!("unknown argument: {arg}"));
         } else {
             path = Some(arg);
         }
     }
-    Ok(ParsedArgs { mcp, path })
+    if sample && path.is_some() {
+        return Err("--sample cannot be combined with a workbook path".to_string());
+    }
+    Ok(ParsedArgs { mcp, sample, path })
 }
 
 #[cfg(test)]
@@ -228,7 +242,30 @@ mod tests {
     fn no_arguments_keeps_both_fields_empty() {
         let parsed = parse_args(args(&[])).unwrap();
         assert!(!parsed.mcp);
+        assert!(!parsed.sample);
         assert_eq!(parsed.path, None);
+    }
+
+    #[test]
+    fn sample_flag_sets_sample() {
+        let parsed = parse_args(args(&["--sample"])).unwrap();
+        assert!(parsed.sample);
+        assert_eq!(parsed.path, None);
+    }
+
+    #[test]
+    fn sample_flag_combined_with_a_path_is_an_error() {
+        let err = parse_args(args(&["--sample", "x.xlsx"])).unwrap_err();
+        assert!(
+            err.contains("--sample"),
+            "error should name the conflicting flag: {err}"
+        );
+
+        let err = parse_args(args(&["x.xlsx", "--sample"])).unwrap_err();
+        assert!(
+            err.contains("--sample"),
+            "error should name the conflicting flag regardless of argument order: {err}"
+        );
     }
 
     #[test]

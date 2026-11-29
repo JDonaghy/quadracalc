@@ -463,20 +463,33 @@ impl CalcApp {
         Ok(app)
     }
 
-    /// `with_sample()` with no `path`; otherwise a blank workbook with
-    /// `path` opened into it through `file.open`. An open failure (a
-    /// missing file, a corrupt workbook) never panics or fails
+    /// A blank workbook with no `path`; otherwise that same blank
+    /// workbook with `path` opened into it through `file.open`. An open
+    /// failure (a missing file, a corrupt workbook) never panics or fails
     /// construction — it lands in `self.error`, so the first `render`
     /// reports it in the status bar exactly like a bad `cell.set` does.
     pub fn new_for_path(path: Option<&str>) -> anyhow::Result<Self> {
         let Some(path) = path else {
-            return Self::with_sample();
+            return Ok(Self::new());
         };
         let mut app = Self::new();
         if let Err(e) = app.open_path(path) {
             app.error = Some(e.to_string());
         }
         Ok(app)
+    }
+
+    /// The four binaries' own `main`, built from a parsed command line:
+    /// `--sample` loads the built-in demo (`with_sample()`), a path opens
+    /// it (`new_for_path`'s existing behaviour), and neither starts blank
+    /// — `agent::parse_args` already rejects `--sample` combined with a
+    /// path, so this never has to choose between them.
+    pub fn from_args(args: &agent::ParsedArgs) -> anyhow::Result<Self> {
+        if args.sample {
+            Self::with_sample()
+        } else {
+            Self::new_for_path(args.path.as_deref())
+        }
     }
 
     /// `file.open`: load `path` into the session, replacing whatever
@@ -3486,8 +3499,15 @@ mod tests {
     }
 
     #[test]
-    fn new_for_path_with_no_path_keeps_the_sample_sheet() {
+    fn new_for_path_with_no_path_starts_blank() {
         let mut app = CalcApp::new_for_path(None).unwrap();
+        assert_eq!(app.cell_text("A1"), "");
+    }
+
+    #[test]
+    fn from_args_with_sample_loads_the_demo() {
+        let args = agent::parse_args(std::iter::once("--sample".to_string())).unwrap();
+        let mut app = CalcApp::from_args(&args).unwrap();
         assert_eq!(app.cell_text("A1"), "Item");
     }
 

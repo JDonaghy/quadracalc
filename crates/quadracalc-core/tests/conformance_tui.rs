@@ -18,7 +18,7 @@ mod scenarios;
 
 use quadraui::tui::testing::TuiDriver;
 
-use quadracalc_core::CalcApp;
+use quadracalc_core::{CalcApp, agent};
 
 #[test]
 fn tui_commit_a_formula() {
@@ -156,4 +156,11 @@ fn tui_one_wheel_notch_scrolls_three_rows() {
 fn tui_menu_quit_asks_first_with_unsaved_changes() {
     let mut driver = TuiDriver::new(CalcApp::new(), 100, 30);
     scenarios::menu_quit_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn tui_launch_without_path_shows_blank_book() {
+    let args = agent::parse_args(std::iter::empty()).unwrap();
+    let mut driver = TuiDriver::new(CalcApp::from_args(&args).unwrap(), 80, 20);
+    scenarios::launch_without_path_shows_blank_book(&mut driver);
 }
