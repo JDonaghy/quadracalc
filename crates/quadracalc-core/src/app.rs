@@ -682,7 +682,11 @@ impl CalcApp {
         }
         let opts = FileDialogOptions {
             title: Some("Save As".to_string()),
-            initial_filename: self.session.doc().ok().map(|d| d.display_title()),
+            initial_filename: self
+                .session
+                .doc()
+                .ok()
+                .map(|d| Self::savable_filename(&d.display_title())),
             filters: Self::file_dialog_filters(),
             ..Default::default()
         };
@@ -693,6 +697,22 @@ impl CalcApp {
             anyhow::bail!("file.saveAs: path is not valid UTF-8");
         };
         self.save_as(path)
+    }
+
+    /// `display_title()` for a never-saved book is a bare `"Book{n}"` with
+    /// no extension (`gridcraft::Session::new_workbook`), and nothing
+    /// downstream appends one: neither quadraui's TUI `FilePicker` nor a
+    /// native GTK/macOS save dialog adds an extension, and the engine's
+    /// `io::save_bytes` rejects a path with an unknown or missing one
+    /// outright. Append `.xlsx` so the dialog's pre-filled name is savable
+    /// as-is; a title that already has an extension (an opened/previously
+    /// saved file) is left untouched.
+    fn savable_filename(title: &str) -> String {
+        if std::path::Path::new(title).extension().is_some() {
+            title.to_string()
+        } else {
+            format!("{title}.xlsx")
+        }
     }
 
     /// `file.exportCsv`/`file.exportHtml`/`file.exportPdf` run from the
@@ -3887,6 +3907,26 @@ mod tests {
         let mut b = backend();
         assert!(app.save(&mut b).is_ok());
         assert!(!app.is_dirty());
+    }
+
+    /// The Save As dialog seeds its filename from `display_title()`,
+    /// which for a never-saved book is a bare `"Book1"` with no
+    /// extension — nothing downstream appends one, and the engine
+    /// rejects a path with no recognised extension outright, so
+    /// accepting that seeded name as-is must still be savable.
+    #[test]
+    fn savable_filename_appends_an_extension_when_the_title_has_none() {
+        assert_eq!(CalcApp::savable_filename("Book1"), "Book1.xlsx");
+        assert_eq!(CalcApp::savable_filename("Book2"), "Book2.xlsx");
+    }
+
+    /// A title that already carries an extension — an opened or
+    /// previously saved file's real file name — is left untouched
+    /// rather than getting a second extension tacked on.
+    #[test]
+    fn savable_filename_leaves_an_existing_extension_alone() {
+        assert_eq!(CalcApp::savable_filename("report.csv"), "report.csv");
+        assert_eq!(CalcApp::savable_filename("notes.tar.gz"), "notes.tar.gz");
     }
 
     /// `file.options` always queues `Dialog("options")` — a catalog id
