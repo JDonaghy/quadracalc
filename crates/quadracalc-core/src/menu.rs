@@ -213,10 +213,12 @@ fn classified_action(e: &Entry) -> ContextMenuItem {
 /// macOS, though: `quadraui::macos::menu_bar_install` installs every
 /// leaf's `key_equivalent` as a *real* `NSMenu` key equivalent, so AppKit
 /// matches it before `handle` ever sees the keypress and delivers
-/// `AppMenuEvent::Activated` instead. `CalcApp::handle`'s own `Activated` arm
-/// special-cases exactly the ids that need more than a bare `execute` —
-/// Copy, Cut, Paste, Save — the same way the keyboard dispatch does, so
-/// that reroute stays behaviourally equivalent.
+/// `AppMenuEvent::Activated` instead. `Activated` routes into
+/// `CalcApp::run_command_id`, whose own generic-dispatch arm special-cases
+/// exactly the ids that need more than a bare `execute` — Copy, Cut,
+/// Paste, Save, Open…, Save As…, and the Save-As-backed exports — the
+/// same way the keyboard dispatch does, so that reroute stays
+/// behaviourally equivalent.
 fn accelerator(id: &str, binding: KeyBinding) -> Accelerator {
     Accelerator {
         id: AcceleratorId::new(id),

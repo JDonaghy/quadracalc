@@ -83,15 +83,20 @@ fn mac_home_menu_has_grouped_submenus_with_shortcut_hints() {
     scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
 }
 
-// `mac_menu_save_with_no_file_opens_save_as` deliberately does not exist,
-// for the same reason `quadracalc-gtk`'s own
-// `tests/conformance_gtk.rs` skips its twin: clicking "Save" now runs
-// `CalcApp::save_as_with_dialog`, which calls `backend.services().
-// show_file_save_dialog` — a real native-dialog-backed call `MacDriver`
-// offers no hook to substitute or observe headlessly. The TUI side
-// (`tui_menu_save_with_no_file_opens_save_as`) and the dialog-driven
-// scenarios in `quadracalc-core`'s own `tests/conformance_tui.rs` cover
-// the behaviour this would have.
+/// Ignored, for the same reason `quadracalc-gtk`'s own
+/// `tests/conformance_gtk.rs` ignores its twin: clicking "Save" now runs
+/// `CalcApp::save_as_with_dialog`, which calls `backend.services().
+/// show_file_save_dialog` — a real native-dialog-backed call `MacDriver`
+/// offers no hook to substitute or observe headlessly. The TUI side
+/// (`tui_menu_save_with_no_file_opens_save_as`) and the dialog-driven
+/// scenarios in `quadracalc-core`'s own `tests/conformance_tui.rs` cover
+/// the behaviour this would have.
+#[test]
+#[ignore = "clicking Save reaches a real native file dialog; MacDriver offers no headless hook"]
+fn mac_menu_save_with_no_file_opens_save_as() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::menu_save_with_no_file_opens_save_as(&mut driver);
+}
 
 #[test]
 fn mac_click_a_format_picker_choice() {
@@ -187,6 +192,12 @@ fn mac_menu_quit_asks_first_with_unsaved_changes() {
 fn mac_menu_close_asks_first_with_unsaved_changes() {
     let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_close_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn mac_window_close_asks_first_with_unsaved_changes() {
+    let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::window_close_asks_first_with_unsaved_changes(&mut driver);
 }
 
 #[test]
