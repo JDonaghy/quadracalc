@@ -268,6 +268,46 @@ fn save_as_new_book_through_file_picker() {
     let _ = std::fs::remove_file(&scratch);
 }
 
+/// The single most likely action in the whole Save As flow: Ctrl+S on a
+/// brand new book opens the dialog pre-filled with `display_title()`
+/// ("Book1", no extension), and the user just presses Enter without
+/// typing anything. `FileKind::confirm`'s own doc says a non-empty
+/// Save-mode query confirms on the very first Enter, so this must save
+/// `CalcApp::savable_filename`'s extension-appended name
+/// (`"Book1.xlsx"`), not bounce off the engine's "unknown file format"
+/// rejection of a bare `"Book1"`. TUI-only for the same reason as
+/// `save_as_new_book_through_file_picker` above. Writes into the crate
+/// root (the dialog's root defaults to the process's current directory,
+/// same as `open_through_file_picker_shows_cell` below), cleaned up
+/// through the same `catch_unwind` guard.
+#[test]
+fn save_as_accepting_the_default_filename_through_file_picker() {
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Book1.xlsx");
+    let _ = std::fs::remove_file(&scratch);
+
+    let mut driver: TuiDriver<CalcApp> = TuiDriver::new(CalcApp::new(), 80, 20);
+    driver.queue_dialog_events(std::iter::once(named(NamedKey::Enter)));
+    driver.dispatch(ctrl('s'));
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(
+            !driver.app().is_dirty(),
+            "accepting the default Save As name should clear the dirty marker, not error"
+        );
+        assert!(
+            scratch.exists(),
+            "accepting the default name should have written {scratch:?}"
+        );
+        assert!(
+            driver.app().view().error.is_none(),
+            "should not surface the engine's own \"unknown file format\" error: {:?}",
+            driver.app().view().error
+        );
+    }));
+    let _ = std::fs::remove_file(&scratch);
+    result.unwrap();
+}
+
 /// TUI-only for the same reason as
 /// `save_as_new_book_through_file_picker` above: Ctrl+O on a blank book
 /// opens `file.open`'s dialog; typing a filename to filter the picker's
