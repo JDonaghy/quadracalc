@@ -83,8 +83,8 @@ fn mac_home_menu_has_grouped_submenus_with_shortcut_hints() {
     scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
 }
 
-// `mac_menu_save_with_no_file_opens_save_as` deliberately does not exist
-// (issue #70), for the same reason `quadracalc-gtk`'s own
+// `mac_menu_save_with_no_file_opens_save_as` deliberately does not exist,
+// for the same reason `quadracalc-gtk`'s own
 // `tests/conformance_gtk.rs` skips its twin: clicking "Save" now runs
 // `CalcApp::save_as_with_dialog`, which calls `backend.services().
 // show_file_save_dialog` — a real native-dialog-backed call `MacDriver`
@@ -181,6 +181,12 @@ fn mac_one_wheel_notch_scrolls_three_rows() {
 fn mac_menu_quit_asks_first_with_unsaved_changes() {
     let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_quit_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn mac_menu_close_asks_first_with_unsaved_changes() {
+    let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::menu_close_asks_first_with_unsaved_changes(&mut driver);
 }
 
 #[test]

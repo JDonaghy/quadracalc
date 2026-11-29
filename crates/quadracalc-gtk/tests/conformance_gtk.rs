@@ -69,8 +69,8 @@ fn gtk_home_menu_has_grouped_submenus_with_shortcut_hints() {
     scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
 }
 
-// `gtk_menu_save_with_no_file_opens_save_as` deliberately does not exist
-// (issue #70): clicking "Save" now runs `CalcApp::save_as_with_dialog`,
+// `gtk_menu_save_with_no_file_opens_save_as` deliberately does not exist:
+// clicking "Save" now runs `CalcApp::save_as_with_dialog`,
 // which calls `backend.services().show_file_save_dialog` —
 // `GtkPlatformServices`'s real `gtk4::FileDialog`. `GtkDriver` renders
 // into a headless `cairo::ImageSurface` with no `gtk::init` call at all
@@ -169,6 +169,12 @@ fn gtk_ctrl_q_quits_a_clean_workbook() {
 fn gtk_menu_quit_asks_first_with_unsaved_changes() {
     let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::menu_quit_asks_first_with_unsaved_changes(&mut driver);
+}
+
+#[test]
+fn gtk_menu_close_asks_first_with_unsaved_changes() {
+    let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::menu_close_asks_first_with_unsaved_changes(&mut driver);
 }
 
 #[test]
