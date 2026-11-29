@@ -97,14 +97,18 @@ fn ctrl_shift_p_also_opens_the_palette() {
 }
 
 /// A catalog entry whose command needs a parameter the palette can't
-/// supply yet (`file.open` needs a path) is shown with its reason
-/// instead of being hidden, and Enter on it does nothing.
+/// supply yet (`insert.equation` needs `latex`) is shown with its
+/// reason instead of being hidden, and Enter on it does nothing.
+/// `file.open`/`file.saveAs` also need a parameter this module can't
+/// supply (a path), but `app.rs`'s own dispatch answers it with a real
+/// file dialog, so those are shown enabled instead — see
+/// `palette::classify`'s own doc.
 #[test]
 fn a_disabled_entry_shows_its_reason_and_does_not_run_on_enter() {
     let mut driver = driver();
     driver.type_char(':');
-    type_str(&mut driver, "open");
-    assert!(driver.screen_contains("Open"), "{}", driver.screen());
+    type_str(&mut driver, "equation");
+    assert!(driver.screen_contains("Equation"), "{}", driver.screen());
     assert!(driver.screen_contains("needs"), "{}", driver.screen());
 
     driver.press_named(NamedKey::Enter);

@@ -17,8 +17,36 @@
 mod scenarios;
 
 use quadraui::tui::testing::TuiDriver;
+use quadraui::{Key, Modifiers, NamedKey, UiEvent};
 
 use quadracalc_core::{CalcApp, agent};
+
+fn ctrl(c: char) -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Char(c),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        repeat: false,
+    }
+}
+
+fn key_char(c: char) -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Char(c),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    }
+}
+
+fn named(key: NamedKey) -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Named(key),
+        modifiers: Modifiers::default(),
+        repeat: false,
+    }
+}
 
 #[test]
 fn tui_commit_a_formula() {
@@ -69,9 +97,9 @@ fn tui_home_menu_has_grouped_submenus_with_shortcut_hints() {
 }
 
 #[test]
-fn tui_menu_save_with_no_file_shows_the_save_error() {
+fn tui_menu_save_with_no_file_opens_save_as() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
-    scenarios::menu_save_with_no_file_shows_the_save_error(&mut driver);
+    scenarios::menu_save_with_no_file_opens_save_as(&mut driver);
 }
 
 #[test]
@@ -163,4 +191,92 @@ fn tui_launch_without_path_shows_blank_book() {
     let args = agent::parse_args(std::iter::empty()).unwrap();
     let mut driver = TuiDriver::new(CalcApp::from_args(&args).unwrap(), 80, 20);
     scenarios::launch_without_path_shows_blank_book(&mut driver);
+}
+
+/// TUI-only (issue #70): GTK's native file dialog can't be driven
+/// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
+/// own module doc), so this exercises `CalcApp::save_as_with_dialog`
+/// through `TuiDriver`'s in-canvas `FilePicker` instead, the one place
+/// the whole confirm-a-real-path flow can run under test at all. On a
+/// brand new book, Ctrl+S opens the save dialog (no file to save in
+/// place yet); typing a scratch path and confirming it writes the file
+/// for real and clears the title's dirty marker.
+#[test]
+fn save_as_new_book_through_file_picker() {
+    let scratch = std::env::temp_dir().join(format!(
+        "quadracalc-save-as-picker-{}.xlsx",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&scratch);
+
+    let mut driver: TuiDriver<CalcApp> = TuiDriver::new(CalcApp::new(), 80, 20);
+    // The dialog seeds its query from the workbook's own display title
+    // ("Book1" on a new book) — clear that first, or the typed path
+    // lands appended onto it instead of replacing it.
+    let backspaces = (0..16).map(|_| named(NamedKey::Backspace));
+    driver.queue_dialog_events(
+        backspaces
+            .chain(scratch.to_str().unwrap().chars().map(key_char))
+            .chain(std::iter::once(named(NamedKey::Enter))),
+    );
+    driver.dispatch(ctrl('s'));
+
+    // The TUI backend sets the window title through the terminal's own
+    // OSC escape sequence (`window.set_title`), never paints it into the
+    // character grid `driver.screen()` reads back — so "no dirty marker"
+    // is checked the same way `app.rs`'s own
+    // `ctrl_s_saves_through_handle_and_clears_the_title_dirty_marker`
+    // unit test does, just through the public `is_dirty` rather than the
+    // crate-private `last_title` that test reaches directly.
+    assert!(
+        !driver.app().is_dirty(),
+        "Save As through the picker should clear the dirty marker"
+    );
+    assert!(scratch.exists(), "Save As should have written {scratch:?}");
+
+    let _ = std::fs::remove_file(&scratch);
+}
+
+/// TUI-only (issue #70) for the same reason as
+/// `save_as_new_book_through_file_picker` above: Ctrl+O on a blank book
+/// opens `file.open`'s dialog; typing a filename to filter the picker's
+/// own directory listing down to a single match and confirming it loads
+/// the real file, same as passing a path on the command line
+/// (`tests/open_save.rs`'s own
+/// `tui_driver_launches_on_the_sample_file_and_shows_a_known_cell`), but
+/// reached through the picker instead of `CalcApp::new_for_path`.
+///
+/// Unlike the Save dialog, Open only ever confirms the picker's own
+/// *highlighted list entry* — never the typed query text directly (see
+/// `quadraui::compose::path_picker::PathPicker`'s own `confirm`) — so the
+/// fixture has to be a file the dialog's walk can actually reach from
+/// its root (`opts.initial_dir` defaults to the process's current
+/// directory — `crates/quadracalc-core` under `cargo test`), not
+/// `examples/sample.xlsx` two directories above it. This writes its own
+/// scratch copy right there instead.
+#[test]
+fn open_through_file_picker_shows_cell() {
+    let scratch_name = format!("quadracalc-open-picker-{}.xlsx", std::process::id());
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&scratch_name);
+    let mut seed = CalcApp::with_sample().unwrap();
+    seed.save_as(scratch.to_str().unwrap()).unwrap();
+
+    let mut driver: TuiDriver<CalcApp> = TuiDriver::new(CalcApp::new(), 80, 20);
+    driver.queue_dialog_events(
+        scratch_name
+            .chars()
+            .map(key_char)
+            .chain(std::iter::once(named(NamedKey::Enter))),
+    );
+    driver.dispatch(ctrl('o'));
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(
+            driver.screen_contains("Hosting"),
+            "a known cell from the opened file should be on screen: {}",
+            driver.screen()
+        );
+    }));
+    let _ = std::fs::remove_file(&scratch);
+    result.unwrap();
 }
