@@ -1,10 +1,11 @@
 //! quadracalc in a native macOS window.
 //!
-//! `quadracalc-mac [--mcp] [path]` opens `path` (xlsx/ods/csv/…) through
-//! GridCraft's `file.open`; with no path argument it keeps the built-in
-//! sample sheet. `--mcp` additionally starts a `quadraui-mcp` server
-//! alongside the window — see `quadracalc_core::agent`'s module doc for
-//! the three app commands it registers and the transport it binds.
+//! `quadracalc-mac [--mcp] [--sample] [path]` opens `path` (xlsx/ods/csv/…)
+//! through GridCraft's `file.open`; with no path argument it starts on a
+//! blank workbook, unless `--sample` asks for the built-in demo sheet
+//! instead. `--mcp` additionally starts a `quadraui-mcp` server alongside
+//! the window — see `quadracalc_core::agent`'s module doc for the three
+//! app commands it registers and the transport it binds.
 
 /// Dock/app-switcher icon, rendered from `assets/app-icon/quadracalc.svg`
 /// onto Apple's 824/1024 icon grid — see that directory's README. Embedded
@@ -34,7 +35,7 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let app = match quadracalc_core::CalcApp::new_for_path(args.path.as_deref()) {
+    let app = match quadracalc_core::CalcApp::from_args(&args) {
         Ok(app) => app,
         Err(e) => {
             eprintln!("quadracalc: {e}");

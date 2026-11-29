@@ -825,3 +825,35 @@ pub fn double_click_edits_in_place<D: ConformanceDriver + DriverInput>(d: &mut D
         "double-click should edit A3 in place, keeping its text"
     );
 }
+
+/// Launching with no path starts on a blank workbook, not the built-in
+/// demo (issue #63): the runner builds its fixture with
+/// `CalcApp::from_args(&parse_args([]).unwrap())`, equivalent to running
+/// one of the four binaries with no arguments at all.
+///
+/// The demo's own header row and sample rows must be nowhere on screen,
+/// and A1 — the cursor's starting cell — must be empty: typing into it
+/// and committing should show exactly what was typed, with no leftover
+/// "Item" underneath. The window title (`Book1`, the engine's default)
+/// isn't asserted here: today it only reaches the OS/terminal title via
+/// `WindowControl::set_title`, which neither driver's `screen_has` can
+/// see — it never lands in the painted text this scenario can observe.
+pub fn launch_without_path_shows_blank_book<D: ConformanceDriver>(d: &mut D) {
+    assert!(
+        !d.screen_has("Item"),
+        "a blank workbook must not show the demo's header row"
+    );
+    assert!(
+        !d.screen_has("Hosting") && !d.screen_has("Domains"),
+        "a blank workbook must not show the demo's sample rows"
+    );
+
+    d.type_text("hello");
+    assert!(d.screen_has("hello"));
+    d.press_named(NamedKey::Enter);
+    assert!(
+        d.screen_has("hello"),
+        "A1 should have started empty, so committing a fresh value here \
+         doesn't land on top of leftover demo content"
+    );
+}

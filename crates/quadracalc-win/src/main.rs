@@ -1,10 +1,11 @@
 //! quadracalc in a native Windows window.
 //!
-//! `quadracalc-win [--mcp] [path]` opens `path` (xlsx/ods/csv/…) through
-//! GridCraft's `file.open`; with no path argument it keeps the built-in
-//! sample sheet. `--mcp` additionally starts a `quadraui-mcp` server
-//! alongside the window — see `quadracalc_core::agent`'s module doc for
-//! the three app commands it registers and the transport it binds.
+//! `quadracalc-win [--mcp] [--sample] [path]` opens `path` (xlsx/ods/csv/…)
+//! through GridCraft's `file.open`; with no path argument it starts on a
+//! blank workbook, unless `--sample` asks for the built-in demo sheet
+//! instead. `--mcp` additionally starts a `quadraui-mcp` server alongside
+//! the window — see `quadracalc_core::agent`'s module doc for the three
+//! app commands it registers and the transport it binds.
 
 #[cfg(target_os = "windows")]
 fn main() -> std::process::ExitCode {
@@ -16,7 +17,7 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let app = match quadracalc_core::CalcApp::new_for_path(args.path.as_deref()) {
+    let app = match quadracalc_core::CalcApp::from_args(&args) {
         Ok(app) => app,
         Err(e) => {
             eprintln!("quadracalc: {e}");
