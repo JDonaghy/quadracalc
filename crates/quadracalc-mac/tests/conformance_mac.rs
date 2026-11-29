@@ -195,6 +195,18 @@ fn mac_menu_close_asks_first_with_unsaved_changes() {
 }
 
 #[test]
+fn mac_menu_close_on_a_second_book_leaves_the_first_open() {
+    let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::menu_close_on_a_second_book_leaves_the_first_open(&mut driver);
+}
+
+#[test]
+fn mac_quit_with_two_dirty_books_asks_twice() {
+    let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::quit_with_two_dirty_books_asks_twice(&mut driver);
+}
+
+#[test]
 fn mac_window_close_asks_first_with_unsaved_changes() {
     let mut driver = MacDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::window_close_asks_first_with_unsaved_changes(&mut driver);
