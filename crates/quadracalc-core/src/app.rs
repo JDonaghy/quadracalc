@@ -3331,7 +3331,7 @@ impl CalcApp {
             item("home.insertColumns", "Insert Column", None),
             item("home.deleteColumns", "Delete Column", None),
             sep(),
-            item("edit.clearContents", "Clear Contents", Some("Del")),
+            item("edit.clearContents", "Clear Contents", Some("Delete")),
             item("home.bold", "Bold", None),
             item("home.numberFormat", "Number Format…", None),
             sep(),
