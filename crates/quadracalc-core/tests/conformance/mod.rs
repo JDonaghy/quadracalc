@@ -744,15 +744,15 @@ pub fn menu_quit_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverIn
 
 /// File › Close asks first with unsaved changes too, through the
 /// engine's own `Dialog("saveChanges", ..)` request rather than
-/// `CalcApp::request_quit`'s id-specific handling — `file.close` is a
-/// plain catalog command (`gridcraft_engine::catalog::CATALOG`), not one
-/// `run_command_id` special-cases, so this exercises
-/// `crate::ui_requests::drain`'s own `"saveChanges"` arm instead. This
-/// app has no multi-document/multi-window model, so "Don't Save" here
-/// resolves the same way quitting does (`Reaction::Exit`) rather than
-/// closing one document and leaving another open — there is never
-/// another document to fall back to. Needs a blank `CalcApp::new()` as
-/// its fixture.
+/// `CalcApp::request_quit`'s own sweep — `CalcApp::close_or_confirm`
+/// runs `file.close` once, the engine queues the dialog request instead
+/// of closing, and this exercises `crate::ui_requests::drain`'s own
+/// `"saveChanges"` arm resolving it. With only the one book this fixture
+/// ever opens, "Don't Save" closes it and that's the last open document,
+/// so `CalcApp::finish_close` exits the same way quitting does
+/// (`Reaction::Exit`) — see `quit_with_two_dirty_books_asks_twice` below
+/// for the case where another book stays open instead. Needs a blank
+/// `CalcApp::new()` as its fixture.
 pub fn menu_close_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverInput>(d: &mut D) {
     d.type_text("x");
     ConformanceDriver::press_named(d, NamedKey::Enter);
@@ -765,6 +765,91 @@ pub fn menu_close_asks_first_with_unsaved_changes<D: ConformanceDriver + DriverI
     assert!(d.screen_has("unsaved changes"));
     d.click_text("Don't Save");
     assert!(d.exited(), "Don't Save discards the change and closes");
+}
+
+/// File › Close on a second, clean book leaves the app running with the
+/// first book back on screen, rather than exiting the whole process —
+/// `file.new` from the palette adds a second
+/// `gridcraft_engine::DocState` alongside the first (`Session::
+/// add_document`), so closing that second window must only close *it*
+/// (`Session::close_document`, which brings the most recently active
+/// remaining window forward) and not treat "no more windows of the
+/// closed document" as "no more documents at all"
+/// (`CalcApp::finish_close` only exits once `Session::documents` is
+/// actually empty). Needs a blank `CalcApp::new()` as its fixture.
+pub fn menu_close_on_a_second_book_leaves_the_first_open<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    d.type_text("alpha");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    d.dispatch(ctrl_shift_p());
+    d.type_text("new");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        !d.screen_has("alpha"),
+        "New Workbook should switch to a second, blank book"
+    );
+
+    d.click_text("File");
+    d.click_text("Close");
+    assert!(
+        !d.exited(),
+        "closing the second, clean book must not exit the whole app \
+         while the first book is still open"
+    );
+    assert!(
+        d.screen_has("alpha"),
+        "closing the second book should bring the first book back"
+    );
+}
+
+/// Ctrl+Q with *two* dirty books open asks about each in turn rather
+/// than dropping the one that isn't active — `file.new` from the
+/// command palette adds a second `gridcraft_engine::DocState` alongside
+/// the first rather than replacing it (`Session::add_document`), so
+/// `CalcApp::request_quit`'s sweep (`CalcApp::dirty_books`, in
+/// `Session::window_list` order) must ask about Book1 before Book2 can
+/// shadow it. Resolves both with Don't Save (a never-saved book's
+/// "Save" reaches a real native file dialog neither headless driver can
+/// safely drive unscripted — see `menu_save_with_no_file_opens_save_as`'s
+/// own doc). Needs a blank `CalcApp::new()` as its fixture.
+pub fn quit_with_two_dirty_books_asks_twice<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("book1");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    d.dispatch(ctrl_shift_p());
+    d.type_text("new");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    d.type_text("book2");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    ConformanceDriver::ctrl_char(d, 'q');
+    assert!(
+        !d.exited(),
+        "two dirty books must ask about each before quitting"
+    );
+    assert!(
+        d.screen_has("Book1"),
+        "Book1 is first in window.list order, so it's asked about first"
+    );
+
+    d.click_text("Don't Save");
+    assert!(
+        !d.exited(),
+        "Don't Save on Book1 must not skip asking about the still-dirty Book2"
+    );
+    assert!(
+        d.screen_has("Book2"),
+        "resolving Book1's confirmation should open Book2's own"
+    );
+
+    d.click_text("Don't Save");
+    assert!(
+        d.exited(),
+        "Don't Save completing Book2's confirmation should finish the quit"
+    );
 }
 
 /// With nothing unsaved, Ctrl+Q (Cmd+Q) quits at once. Needs a blank

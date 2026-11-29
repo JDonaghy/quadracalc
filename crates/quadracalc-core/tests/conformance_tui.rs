@@ -170,6 +170,18 @@ fn tui_ctrl_q_quits_and_asks_first_with_unsaved_changes() {
 }
 
 #[test]
+fn tui_menu_close_on_a_second_book_leaves_the_first_open() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 100, 30);
+    scenarios::menu_close_on_a_second_book_leaves_the_first_open(&mut driver);
+}
+
+#[test]
+fn tui_quit_with_two_dirty_books_asks_twice() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 100, 30);
+    scenarios::quit_with_two_dirty_books_asks_twice(&mut driver);
+}
+
+#[test]
 fn tui_ctrl_q_quits_a_clean_workbook() {
     let mut driver = TuiDriver::new(CalcApp::new(), 100, 30);
     scenarios::ctrl_q_quits_a_clean_workbook(&mut driver);
