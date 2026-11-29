@@ -10,10 +10,15 @@
 //! through [`ScreenLayout`], and resolves each event through
 //! [`MessageDialog::handle_event`].
 //!
-//! This app has no multi-document or multi-window model (no `window.list`,
-//! no tab-per-book) — [`QuitDialog`] asks about the one open workbook and
-//! nothing more. A future multi-book app asking "save each dirty book in
-//! turn" would need a different host, not a change to this widget.
+//! [`QuitDialog`] itself only ever asks about one workbook at a time —
+//! its `title` is one book's own display title, and it never reads
+//! `Session::window_list` or anything else multi-document. Asking about
+//! *several* dirty books in turn (the engine already supports more than
+//! one open document — `Session::add_document`, reachable today through
+//! the always-enabled `file.new` catalog command) is `app.rs`'s own job:
+//! `CalcApp::request_quit` walks every dirty book in `window.list` order
+//! and opens a fresh [`QuitDialog`] for each in `CalcApp::advance_quit`,
+//! this widget staying exactly as single-book as it looks here.
 
 #[cfg(test)]
 use quadraui::Dialog;
@@ -145,8 +150,18 @@ impl QuitDialog {
     /// press outside the dialog as consumed rather than as a cancel —
     /// this dialog closes (aborting the quit) on an outside click, the
     /// same as [`crate::format_picker::FormatPicker`] does.
+    ///
+    /// A `DoubleClick` gets the exact same hit-test, per `UiEvent`'s own
+    /// doc ("a widget with no double-click meaning of its own receives
+    /// this as a plain press") — this dialog has none. It matters here
+    /// more than most: resolving one dirty book in
+    /// `CalcApp::request_quit`'s own sweep opens the next book's
+    /// `QuitDialog` at the exact same screen position, so a user
+    /// quick-clicking "Don't Save" twice in a row (once per book) is
+    /// indistinguishable, at the backend level, from one double-click on
+    /// a single dialog that never moved.
     pub fn handle_event(&mut self, event: &UiEvent, backend: &dyn Backend) -> QuitOutcome {
-        if let UiEvent::MouseDown { position, .. } = event {
+        if let UiEvent::MouseDown { position, .. } | UiEvent::DoubleClick { position, .. } = event {
             return match self.layout(backend).hit_test(position.x, position.y) {
                 DialogHit::Button(id) => self.resolve(id),
                 DialogHit::Outside => QuitOutcome::Cancel,

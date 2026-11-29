@@ -163,6 +163,18 @@ fn gtk_ctrl_q_quits_and_asks_first_with_unsaved_changes() {
 }
 
 #[test]
+fn gtk_menu_close_on_a_second_book_leaves_the_first_open() {
+    let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::menu_close_on_a_second_book_leaves_the_first_open(&mut driver);
+}
+
+#[test]
+fn gtk_quit_with_two_dirty_books_asks_twice() {
+    let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
+    scenarios::quit_with_two_dirty_books_asks_twice(&mut driver);
+}
+
+#[test]
 fn gtk_ctrl_q_quits_a_clean_workbook() {
     let mut driver = GtkDriver::new(CalcApp::new(), WIDE_W, WIDE_H);
     scenarios::ctrl_q_quits_a_clean_workbook(&mut driver);

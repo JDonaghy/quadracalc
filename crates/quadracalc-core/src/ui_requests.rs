@@ -77,9 +77,14 @@ fn humanize_field(field: &str) -> String {
 ///     (see this module's own doc for why a request of either kind
 ///     essentially never actually reaches here).
 ///   - `"saveChanges"` opens the same Save/Don't Save/Cancel
-///     confirmation `CalcApp::request_quit` does
-///     (`CalcApp::open_quit_dialog`) — the engine's own way of asking
-///     before e.g. `file.close` discards a dirty workbook.
+///     confirmation `CalcApp::request_quit` does — the engine's own way
+///     of asking before e.g. `file.close` discards a dirty workbook.
+///     When `CalcApp::close_or_confirm` left a reissue target for the
+///     command that queued this request (`CalcApp::take_pending_reissue`),
+///     resolving it re-runs that command with `force: true`
+///     (`CalcApp::open_quit_dialog_reissue`) instead of ending the whole
+///     process the way the plain `CalcApp::open_quit_dialog` fallback
+///     still does for a request with no more context than a title.
 ///   - Anything else reports `"‹kind› is not available yet"` instead of
 ///     silently doing nothing.
 ///
@@ -107,7 +112,10 @@ pub(crate) fn drain(app: &mut CalcApp, backend: &mut dyn Backend) {
                         .get("title")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    app.open_quit_dialog(title);
+                    match app.take_pending_reissue() {
+                        Some((id, params)) => app.open_quit_dialog_reissue(title, id, params),
+                        None => app.open_quit_dialog(title),
+                    }
                 }
                 other => {
                     app.set_status(Some(format!("\"{other}\" is not available yet")));

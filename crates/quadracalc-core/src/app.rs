@@ -174,6 +174,48 @@ pub struct CalcApp {
     /// `palette`: every event routes here instead of the grid while
     /// `Some`.
     quit_dialog: Option<QuitDialog>,
+    /// The dirty books still to ask about after `quit_dialog` resolves,
+    /// in `Session::window_list` order, each as (document uid, display
+    /// title) — `Self::advance_quit` pops the next one and opens a fresh
+    /// `QuitDialog` for it. Only `Self::request_quit`'s own multi-book
+    /// sweep ever puts more than zero books in here; `file.close`/
+    /// `window.close`'s single-book `QuitThen::Reissue` flow leaves it
+    /// empty, since the book they ask about is already the active one.
+    quit_queue: Vec<(u64, String)>,
+    /// The document uid `quit_dialog` is currently asking about, so
+    /// `QuitOutcome::Save` can `window.activate` it before calling
+    /// `Self::save` — which only ever acts on `self.session`'s active
+    /// document — when it isn't already the active one.
+    quit_current_doc: Option<u64>,
+    /// What finishes once `quit_dialog` and `quit_queue` are both
+    /// resolved and empty.
+    quit_then: QuitThen,
+    /// Set by `Self::close_or_confirm` right before the `execute` that
+    /// may have queued the engine's own `Dialog("saveChanges", ..)`
+    /// request, so `crate::ui_requests::drain`'s own `"saveChanges"` arm
+    /// knows to re-run this `file.close`/`window.close` call with
+    /// `force: true` once the `QuitDialog` it opens resolves, rather
+    /// than ending the whole process the way a lone confirmation with no
+    /// such context (`Self::open_quit_dialog`) still does.
+    pending_close_reissue: Option<(String, Value)>,
+}
+
+/// What finishes once every pending `CalcApp::quit_dialog`/
+/// `CalcApp::quit_queue` book has been asked about — set alongside
+/// whichever `QuitDialog` started the sequence, and read back by
+/// `CalcApp::advance_quit` once it's empty.
+enum QuitThen {
+    /// Exit the whole process — `CalcApp::request_quit`'s own path
+    /// (Ctrl+Q, File › Quit, the window manager's close button), which
+    /// asks about every dirty book (`CalcApp::dirty_books`) before it
+    /// does.
+    Quit,
+    /// Re-run `id` with `force: true` merged into `params` now that the
+    /// one dirty book it paused on is resolved — `file.close`/
+    /// `window.close`'s own `Dialog("saveChanges", ..)` request,
+    /// surfaced through `CalcApp::close_or_confirm` and
+    /// `crate::ui_requests::drain`.
+    Reissue { id: String, params: Value },
 }
 
 /// Everything `render` needs, rebuilt after every command or cursor move.
@@ -310,6 +352,10 @@ impl CalcApp {
             wheel_carry: (0.0, 0.0),
             formula_state: TextFieldState::default(),
             quit_dialog: None,
+            quit_queue: Vec::new(),
+            quit_current_doc: None,
+            quit_then: QuitThen::Quit,
+            pending_close_reissue: None,
         }
     }
 
@@ -1757,16 +1803,31 @@ impl AppLogic for CalcApp {
             return match dialog.handle_event(&event, backend) {
                 QuitOutcome::Changed => Reaction::Redraw,
                 QuitOutcome::Cancel => {
+                    // Cancel aborts the whole sequence, not just the one
+                    // book being asked about — any other dirty book
+                    // still queued (`Self::request_quit`'s sweep) stays
+                    // open and unasked, exactly as if the quit had never
+                    // started.
                     self.quit_dialog = None;
+                    self.quit_queue.clear();
+                    self.quit_current_doc = None;
                     self.refresh(backend);
                     Reaction::Redraw
                 }
                 QuitOutcome::DontSave => {
                     self.quit_dialog = None;
-                    Reaction::Exit
+                    self.quit_current_doc = None;
+                    self.advance_quit(backend)
                 }
                 QuitOutcome::Save => {
                     self.quit_dialog = None;
+                    // `self.save` only ever acts on the active document
+                    // — bring the book this dialog asked about forward
+                    // first, in case `Self::request_quit`'s sweep is
+                    // partway through a later, no-longer-active one.
+                    if let Some(doc) = self.quit_current_doc.take() {
+                        let _ = self.execute("window.activate", json!({ "doc": doc }));
+                    }
                     if let Err(e) = self.save(backend) {
                         self.error = Some(e.to_string());
                         self.refresh(backend);
@@ -1780,7 +1841,7 @@ impl AppLogic for CalcApp {
                         self.refresh(backend);
                         return Reaction::Redraw;
                     }
-                    Reaction::Exit
+                    self.advance_quit(backend)
                 }
                 QuitOutcome::Ignored => Reaction::Continue,
             };
@@ -2855,29 +2916,153 @@ impl CalcApp {
         )
     }
 
-    /// Quit — at once with nothing unsaved; otherwise open the
-    /// Save/Don't Save/Cancel confirmation (`self.quit_dialog`) and let
-    /// `handle`'s own routing of it (above) resolve the actual quit.
+    /// Quit — at once with nothing unsaved anywhere; otherwise ask about
+    /// every dirty book in turn (`Self::dirty_books`, in
+    /// `Session::window_list` order), opening the first book's
+    /// Save/Don't Save/Cancel confirmation (`self.quit_dialog`) and
+    /// letting `handle`'s own routing of it (above) and
+    /// `Self::advance_quit` work through the rest before actually
+    /// exiting — `gridcraft_engine::Session` holds one `DocState` per
+    /// open workbook (`file.new`, reachable from the command palette,
+    /// adds another rather than replacing the active one), so quitting
+    /// with a second book open and dirty must not silently drop it the
+    /// moment the first book's "Don't Save" is clicked.
     fn request_quit(&mut self, backend: &mut dyn Backend) -> Reaction {
-        if !self.is_dirty() {
+        let mut dirty = self.dirty_books();
+        if dirty.is_empty() {
             return Reaction::Exit;
         }
-        let title = self
-            .session
-            .doc()
-            .map(|d| d.display_title())
-            .unwrap_or_default();
-        self.open_quit_dialog(&title);
+        let (doc, title) = dirty.remove(0);
+        self.quit_dialog = Some(QuitDialog::open(&title));
+        self.quit_current_doc = Some(doc);
+        self.quit_queue = dirty;
+        self.quit_then = QuitThen::Quit;
         self.refresh(backend);
         Reaction::Redraw
     }
 
-    /// Open the quit-confirmation dialog titled for `title` — shared by
-    /// [`Self::request_quit`] and `crate::ui_requests::drain`'s own
-    /// `Dialog("saveChanges", ..)` handling, since both ask about the
-    /// same dirty workbook the same way.
+    /// Every open workbook with unsaved changes, in `Session::window_list`
+    /// order, each as its own document uid alongside the title that
+    /// order's entry displays it with. `window_list` lists windows, not
+    /// documents — this keeps only the first (lowest-indexed) window of
+    /// each dirty document, since this app never opens a second window
+    /// on one workbook itself. `Self::request_quit`'s own sweep is the
+    /// only caller.
+    fn dirty_books(&mut self) -> Vec<(u64, String)> {
+        let Ok(list) = self.execute("window.list", json!({})) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w.get("dirty").and_then(Value::as_bool).unwrap_or(false))
+            .filter_map(|w| {
+                let doc = w.get("doc")?.as_u64()?;
+                if !seen.insert(doc) {
+                    return None;
+                }
+                let title = w.get("title")?.as_str()?.to_string();
+                Some((doc, title))
+            })
+            .collect()
+    }
+
+    /// Open the quit-confirmation dialog titled for `title`, finishing
+    /// (once it and any further book resolve) by exiting outright —
+    /// `crate::ui_requests::drain`'s own fallback for a
+    /// `Dialog("saveChanges", ..)` request it has no more context for
+    /// than a title. [`Self::open_quit_dialog_reissue`] is the one
+    /// `drain` actually uses for `file.close`/`window.close`, which
+    /// queue that request with `Self::close_or_confirm` remembering
+    /// which command to finish rather than exiting the whole process
+    /// over closing one window.
     pub(crate) fn open_quit_dialog(&mut self, title: &str) {
         self.quit_dialog = Some(QuitDialog::open(title));
+        self.quit_queue.clear();
+        self.quit_current_doc = self.session.doc().ok().map(|d| d.uid);
+        self.quit_then = QuitThen::Quit;
+    }
+
+    /// Open the quit-confirmation dialog titled for `title`, finishing by
+    /// re-running `id` with `force: true` merged into `params` instead of
+    /// exiting the whole process — `crate::ui_requests::drain`'s own
+    /// `"saveChanges"` handling when `Self::close_or_confirm` left a
+    /// [`QuitThen::Reissue`] target for it to use.
+    pub(crate) fn open_quit_dialog_reissue(&mut self, title: &str, id: String, params: Value) {
+        self.quit_dialog = Some(QuitDialog::open(title));
+        self.quit_queue.clear();
+        self.quit_current_doc = self.session.doc().ok().map(|d| d.uid);
+        self.quit_then = QuitThen::Reissue { id, params };
+    }
+
+    /// The reissue target `Self::close_or_confirm` left for
+    /// `crate::ui_requests::drain` to pick up, if any — `drain`'s own way
+    /// in, since `pending_close_reissue` isn't `pub(crate)` itself.
+    pub(crate) fn take_pending_reissue(&mut self) -> Option<(String, Value)> {
+        self.pending_close_reissue.take()
+    }
+
+    /// `file.close`/`window.close`: runs `id` once. When the window
+    /// wasn't dirty (or was already closed by a prior force), the engine
+    /// closes it right there and there's nothing more to do. When it
+    /// was, the engine instead queues its own `Dialog("saveChanges",
+    /// {title})` and leaves the window open — remembered here
+    /// (`self.pending_close_reissue`) so `crate::ui_requests::drain`'s
+    /// `"saveChanges"` arm knows to re-run `id` with `force: true` once
+    /// the confirmation it opens resolves, rather than ending the whole
+    /// process the way a lone confirmation with no such context
+    /// (`Self::open_quit_dialog`) still does — `id_str`'s own window may
+    /// not be this app's last one open (`file.new` from the palette adds
+    /// a second), so finishing it must not assume quitting is correct.
+    fn close_or_confirm(&mut self, id_str: &str) -> anyhow::Result<()> {
+        self.sync_selection()?;
+        let params = json!({});
+        let result = self.execute(id_str, params.clone())?;
+        if result.get("dirty").and_then(Value::as_bool) == Some(true) {
+            self.pending_close_reissue = Some((id_str.to_string(), params));
+        }
+        Ok(())
+    }
+
+    /// After resolving one book in a quit/close sequence (`Don't Save`,
+    /// or `Save` finishing cleanly), either open the next dirty book's
+    /// own confirmation (`self.quit_queue`) or finish `self.quit_then` —
+    /// the Cancel/Save/Don't Save routing in `Self::handle`'s own
+    /// `quit_dialog` arm is the only caller.
+    fn advance_quit(&mut self, backend: &mut dyn Backend) -> Reaction {
+        if !self.quit_queue.is_empty() {
+            let (doc, title) = self.quit_queue.remove(0);
+            self.quit_dialog = Some(QuitDialog::open(&title));
+            self.quit_current_doc = Some(doc);
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        match std::mem::replace(&mut self.quit_then, QuitThen::Quit) {
+            QuitThen::Quit => Reaction::Exit,
+            QuitThen::Reissue { id, params } => self.finish_close(&id, params, backend),
+        }
+    }
+
+    /// Re-runs `id` with `force: true` so it actually closes the window
+    /// this time rather than asking again, now that
+    /// `Self::advance_quit`'s sequence resolved the one book it was
+    /// waiting on. Exits the whole process only once this closed the
+    /// last open document — closing one window out of several (another
+    /// `file.new` from the palette left open) must leave the rest of the
+    /// app running.
+    fn finish_close(&mut self, id: &str, mut params: Value, backend: &mut dyn Backend) -> Reaction {
+        if let Value::Object(map) = &mut params {
+            map.insert("force".to_string(), Value::Bool(true));
+        }
+        if let Err(e) = self.execute(id, params) {
+            self.error = Some(e.to_string());
+        }
+        if self.session.documents().is_empty() {
+            return Reaction::Exit;
+        }
+        self.refresh(backend);
+        Reaction::Redraw
     }
 
     /// A key that reads as an app shortcut rather than text or field
@@ -3339,6 +3524,8 @@ impl CalcApp {
             "file.exportCsv" | "file.exportHtml" | "file.exportPdf"
         ) {
             self.export_with_dialog(id_str, backend)
+        } else if id_str == "file.close" || id_str == "window.close" {
+            self.close_or_confirm(id_str)
         } else {
             self.sync_selection()
                 .and_then(|()| self.execute(id_str, json!({})))
