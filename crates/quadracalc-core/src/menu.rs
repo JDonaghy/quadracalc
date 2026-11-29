@@ -251,6 +251,11 @@ fn shortcut_for(id: &str) -> Option<KeyBinding> {
         "edit.fillRight" => Some(KeyBinding::Literal("Ctrl+R".to_string())),
         "edit.find" => Some(KeyBinding::Find),
         "edit.replace" => Some(KeyBinding::Literal("Ctrl+H".to_string())),
+        // No universal `KeyBinding` for a bare Delete either — same
+        // `Literal` spelling as Fill Down/Fill Right above. `app.rs`'s
+        // own Delete arm requires no modifiers, so this hint's lack of
+        // one matches what actually fires.
+        "edit.clearContents" => Some(KeyBinding::Literal("Delete".to_string())),
         _ => None,
     }
 }
@@ -448,6 +453,7 @@ mod tests {
             "edit.paste",
             "edit.fillDown",
             "edit.fillRight",
+            "edit.clearContents",
         ] {
             let item = find_recursive(&home.items, id)
                 .unwrap_or_else(|| panic!("{id} should be somewhere in the Home menu"));

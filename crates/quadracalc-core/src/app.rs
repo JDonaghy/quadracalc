@@ -2253,6 +2253,57 @@ impl AppLogic for CalcApp {
             self.refresh(backend);
             return Reaction::Redraw;
         }
+        // Delete clears the whole selection's contents — the same
+        // `edit.clearContents` the context menu's "Clear Contents" item
+        // runs (`run_command_id`'s generic arm: `sync_selection` then a
+        // bare `execute`), so a Shift-extended range clears exactly like
+        // a menu click on it would, and GridCraft's own catalog shortcut
+        // for this id is `Delete` too. Outside an active edit — while one
+        // is in progress, Delete reaches the edit buffer instead, through
+        // `CellGrid`'s own generic text-editor fallback below
+        // (`EditOp::DeleteForward`), the same path Backspace/typing takes
+        // mid-edit — and outside the formula bar for the same reason (a
+        // literal Delete there should edit its own text, not the sheet).
+        // Only with no modifiers held, so Ctrl+Delete/Shift+Delete etc.
+        // stay free for the grid or a future shortcut instead of silently
+        // clearing the selection.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && matches!(key, Key::Named(NamedKey::Delete))
+            && *modifiers == Modifiers::default()
+        {
+            let result = self
+                .sync_selection()
+                .and_then(|()| self.execute("edit.clearContents", json!({})));
+            if let Err(e) = result {
+                self.error = Some(e.to_string());
+            }
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        // Backspace clears the active cell alone — not the whole
+        // selection, unlike Delete above — and opens an empty edit on it,
+        // matching Excel. The clear is scoped to this one cell with an
+        // explicit `range` rather than going through `sync_selection`, so
+        // a Shift-extended selection's other cells are untouched; it's
+        // still its own undo step, same as any other `edit.clearContents`
+        // call. Same "outside an active edit, no modifiers" guard as
+        // Delete above.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && matches!(key, Key::Named(NamedKey::Backspace))
+            && *modifiers == Modifiers::default()
+        {
+            let a1 = self.cursor().a1();
+            if let Err(e) = self.execute("edit.clearContents", json!({ "range": a1 })) {
+                self.error = Some(e.to_string());
+            }
+            self.start_editing(String::new());
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
         // Ctrl+S (Cmd+S on macOS) saves; Ctrl+Shift+S runs Save As —
         // both only outside an active edit, so neither fights with
         // typing a literal "s" into a cell.

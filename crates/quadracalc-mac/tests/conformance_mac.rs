@@ -224,3 +224,15 @@ fn mac_remove_duplicates_reports_count() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::remove_duplicates_reports_count(&mut driver);
 }
+
+#[test]
+fn mac_delete_clears_selected_range() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::delete_clears_selected_range(&mut driver);
+}
+
+#[test]
+fn mac_backspace_clears_and_starts_editing() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::backspace_clears_and_starts_editing(&mut driver);
+}
