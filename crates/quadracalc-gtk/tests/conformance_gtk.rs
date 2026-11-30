@@ -241,6 +241,24 @@ fn gtk_set_column_width_from_palette() {
     scenarios::set_column_width_from_palette(&mut driver);
 }
 
+#[test]
+fn gtk_dead_commands_are_absent_and_working_ones_present() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::dead_commands_are_absent_and_working_ones_present(&mut driver);
+}
+
+#[test]
+fn gtk_sort_from_prompt_orders_rows() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::sort_from_prompt_orders_rows(&mut driver);
+}
+
+#[test]
+fn gtk_go_to_jumps_the_cursor() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::go_to_jumps_the_cursor(&mut driver);
+}
+
 /// Ignored: `GtkDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,

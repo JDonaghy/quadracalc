@@ -1241,3 +1241,171 @@ pub fn set_column_width_from_palette<D: ConformanceDriver + DriverInput>(d: &mut
         "widening the column to 30 characters should show the whole value"
     );
 }
+
+/// Ctrl+G — the shortcut `crate::param_prompt`'s own `edit.goTo` opens.
+fn ctrl_g() -> UiEvent {
+    UiEvent::KeyPressed {
+        key: Key::Char('g'),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+        repeat: false,
+    }
+}
+
+/// Both halves of the catalog-hiding behavior `crate::palette` and
+/// `crate::menu` apply, in one scenario: a command that can never do
+/// anything useful here is gone from the palette's results and the menu
+/// bar entirely, not just shown disabled, while a command that does
+/// work stays reachable from both. Needs a blank `CalcApp::new()` as its
+/// fixture.
+pub fn dead_commands_are_absent_and_working_ones_present<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    // The palette: a query matching only hidden rows ("Merge & Center",
+    // "Merge Across", "Merge Cells", "Unmerge Cells" — none of them
+    // paint anything `cell_style.rs` maps) comes back with none of them
+    // on screen. Checked against each full label rather than the bare
+    // query "Merge": the palette's own query box echoes whatever was
+    // typed verbatim, so `screen_has("Merge")` alone would trivially
+    // pass from that echo even if every one of these rows still showed.
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Merge");
+    for hidden in [
+        "Merge & Center",
+        "Merge Across",
+        "Merge Cells",
+        "Unmerge Cells",
+    ] {
+        assert!(
+            !d.screen_has(hidden),
+            "{hidden} has no visible effect and should be hidden, not shown disabled"
+        );
+    }
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+
+    // ...while a working command stays reachable, the same row
+    // `rename_sheet_from_palette` above already drives.
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Rename");
+    assert!(
+        d.screen_has("Rename"),
+        "a working command should still show up once typed"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+
+    // The menu bar: Home's own Alignment group hides Wrap Text and the
+    // Merge family but keeps Align Left, which `cell_style.rs` does map.
+    d.click_text("Home");
+    d.click_text("Alignment");
+    assert!(
+        !d.screen_has("Wrap Text"),
+        "Wrap Text has no visible effect and should be hidden from the Alignment group"
+    );
+    assert!(
+        !d.screen_has("Merge"),
+        "the Merge family has no visible effect and should be hidden from the Alignment group"
+    );
+    assert!(
+        d.screen_has("Align Left"),
+        "Align Left does paint and should stay in the Alignment group"
+    );
+
+    // Switching tabs: Data hides Filter (AutoFilter paints no header
+    // button and no hidden-row effect either) but keeps Sort A to Z.
+    d.click_text("Data");
+    assert!(
+        !d.screen_has("Filter"),
+        "AutoFilter has no visible effect and should be hidden from the Data menu"
+    );
+    assert!(
+        d.screen_has("Sort A to Z"),
+        "Sort does reorder rows on screen and should stay in the Data menu"
+    );
+}
+
+/// Running Sort through its own `crate::param_prompt` (`data.sort`,
+/// placed on the Home tab as "Custom Sort") actually reorders the rows
+/// on screen, not just accepts the dialog. "Custom Sort" is typed in
+/// full because `data.sort` has two catalog placements (Home and Data)
+/// that would otherwise tie a bare "sort" query between them; this is
+/// the unique label of the one on Home. Needs a blank `CalcApp::new()`
+/// as its fixture.
+///
+/// Verified by clearing the now-top row rather than reading any cell
+/// back directly (this harness only offers `screen_has`, not a
+/// backend-neutral cell read): if the sort actually ran, A1 holds
+/// "apple" and clearing it leaves "banana"/"cherry" on screen; if it
+/// silently no-op'd, A1 would still hold "cherry" and clearing it would
+/// remove that word instead — the two outcomes are screen-distinguishable.
+pub fn sort_from_prompt_orders_rows<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.type_text("cherry");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A1 = "cherry"
+    d.type_text("apple");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A2 = "apple"
+    d.type_text("banana");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A3 = "banana"
+    assert!(
+        d.screen_has("cherry") && d.screen_has("apple") && d.screen_has("banana"),
+        "all three values should be on screen before sorting"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Up);
+    ConformanceDriver::press_named(d, NamedKey::Up);
+    ConformanceDriver::press_named(d, NamedKey::Up); // back to A1
+
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Custom Sort");
+    assert!(
+        d.screen_has("Custom Sort"),
+        "the palette should offer Custom Sort once typed"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Enter); // opens the prompt
+
+    // Both fields already default to what this needs (order: A to Z,
+    // column: A, the active cell's own column) — Tab onto the trailing
+    // text field and Enter submits it, the same two-field path
+    // `param_prompt`'s own `data_sort_builds_a_nested_keys_array…` unit
+    // test exercises.
+    ConformanceDriver::press_named(d, NamedKey::Tab);
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    assert!(
+        d.screen_has("cherry") && d.screen_has("apple") && d.screen_has("banana"),
+        "sorting should reorder the values, not lose any of them"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Delete); // clear A1
+    assert!(
+        !d.screen_has("apple"),
+        "ascending order should have moved \"apple\" to A1, now cleared"
+    );
+    assert!(
+        d.screen_has("banana") && d.screen_has("cherry"),
+        "clearing A1 should leave the other two values untouched"
+    );
+}
+
+/// Ctrl+G opens the Go To prompt (`edit.goTo`, `crate::param_prompt`) and
+/// jumping to a cell moves the grid's own cursor there, shown in the
+/// name box — not just the engine's own `doc.selection`, which
+/// `CalcApp::sync_selection` only ever pushes the other way. Needs a
+/// blank `CalcApp::new()` as its fixture.
+pub fn go_to_jumps_the_cursor<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    assert!(
+        !d.screen_has("D40"),
+        "D40 shouldn't be the name box's content yet"
+    );
+
+    d.dispatch(ctrl_g());
+    assert!(d.screen_has("Go To"), "Ctrl+G should open the Go To prompt");
+
+    d.type_text("D40");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    assert!(
+        d.screen_has("D40"),
+        "the name box should show the cursor's new address"
+    );
+}
