@@ -40,18 +40,6 @@
 //! but `app.rs`'s dispatch answers the engine's own dialog request (or,
 //! for the exports, shows one up front) with the backend's file dialogs
 //! before running the command for real.
-//!
-//! A row is dropped from the palette's own results and from `menu.rs`'s
-//! menus entirely — not just shown disabled — when it could never do
-//! anything useful here: `classify` marks `hidden` for the three shapes
-//! above that disable a row for a reason with no path to ever change
-//! (no registered command, `no_terminal_surface`, `unsuppliable_params`),
-//! and separately for an *enabled* id in [`NO_VISIBLE_EFFECT`] whose
-//! effect this app's `CellGrid`-only view never paints at all (a merge,
-//! a border, conditional formatting, …). An id disabled only by an
-//! engine precondition (`!info.enabled`, e.g. Undo with nothing to undo)
-//! stays visible and greyed instead: unlike the shapes above, that one
-//! can start working the moment the precondition changes.
 
 use gridcraft_engine::{Session, catalog::CATALOG, find_command};
 use quadraui::{
@@ -89,11 +77,6 @@ pub struct Entry {
     /// Only ever `true` when `enabled` is too, and mutually exclusive
     /// with `picker` — see `classify`.
     pub prompt: bool,
-    /// Whether this row should be dropped from the palette's results and
-    /// from `menu.rs`'s menus entirely, rather than shown disabled. See
-    /// this module's own top doc for which disabled shapes, and which
-    /// enabled ids, set this.
-    pub hidden: bool,
 }
 
 /// One row per `CATALOG` entry, each classified against `session`: no
@@ -105,7 +88,7 @@ pub fn entries(session: &Session) -> Vec<Entry> {
     CATALOG
         .iter()
         .map(|&(id, tab, group, label)| {
-            let (enabled, disabled_reason, hidden) = classify(session, id);
+            let (enabled, disabled_reason) = classify(session, id);
             Entry {
                 id,
                 tab,
@@ -115,89 +98,29 @@ pub fn entries(session: &Session) -> Vec<Entry> {
                 disabled_reason,
                 picker: enabled && crate::format_picker::has_picker(id),
                 prompt: enabled && crate::param_prompt::has_prompt(id),
-                hidden,
             }
         })
         .collect()
 }
 
-/// Ids whose command runs and changes engine state, but never anything
-/// this app can show for it at all: no `CellStyle` field
-/// (`cell_style.rs`'s own doc: only bold/italic/underline/fg/bg/
-/// horizontal-align paint) *and* no other query this app ever reads
-/// back either, so there's no way to tell the command ran short of
-/// re-reading the engine's raw style JSON by hand. Unlike
-/// `no_terminal_surface`, every one of these *is* otherwise runnable
-/// (`unsuppliable_params` sees every field optional); `classify` hides
-/// them anyway, by this list rather than by a disabled reason, since
-/// there's nothing wrong with the command itself.
-///
-/// `home.borders`/`home.drawBorder` are deliberately absent despite
-/// `CellStyle` having no border field either: `crate::format_picker`
-/// already gives them their own dedicated, tested picker UI
-/// (`tests/format_cells.rs`), so they're a known exception the same way
-/// `home.fontSize`/`home.numberFormat` are — this app already treats
-/// "the engine's own `cell.get` records it" as enough to keep a row
-/// reachable for those, and borders round-trips the same way.
-/// `data.subtotal` is deliberately absent too: it inserts real `SUM`
-/// formulas into real cells, which the grid does paint.
-const NO_VISIBLE_EFFECT: &[&str] = &[
-    "home.alignTop",
-    "home.alignMiddle",
-    "home.alignBottom",
-    "home.orientation",
-    "home.wrapText",
-    "home.increaseIndent",
-    "home.decreaseIndent",
-    "home.mergeCenter",
-    "home.mergeAcross",
-    "home.mergeCells",
-    "home.unmergeCells",
-    "home.conditionalFormat",
-    "home.clearRules",
-    "home.manageRules",
-    "home.hideRows",
-    "home.hideColumns",
-    "home.unhideRows",
-    "home.unhideColumns",
-    "data.filter",
-    "data.clearFilter",
-    "data.reapply",
-    "data.advancedFilter",
-    "data.group",
-    "data.ungroup",
-    "data.showDetail",
-    "data.hideDetail",
-];
-
-/// `(enabled, disabled_reason, hidden)` — see this module's top doc for
-/// which shapes set `hidden`.
-fn classify(session: &Session, id: &str) -> (bool, Option<String>, bool) {
+fn classify(session: &Session, id: &str) -> (bool, Option<String>) {
     let Some(spec) = find_command(id) else {
-        return (
-            false,
-            Some("not implemented by this engine".to_string()),
-            true,
-        );
+        return (false, Some("not implemented by this engine".to_string()));
     };
     let info = spec.info(session);
     if !info.enabled {
-        // An engine precondition (nothing to undo, no workbook open, a
-        // protected sheet, …): visible and greyed, not hidden, since it
-        // can start working the moment the precondition changes —
-        // unlike every `true` returned below this point.
-        return (false, info.disabled_reason, false);
+        return (false, info.disabled_reason);
     }
     // `crate::format_picker` can supply this command's own required
     // parameter through its own dialog host, so a required field here
     // doesn't disable the row the way `unsuppliable_params` below would.
     if crate::format_picker::has_picker(id) {
-        return (true, None, NO_VISIBLE_EFFECT.contains(&id));
+        return (true, None);
     }
     // Same shape: `crate::param_prompt` can supply this command's own
     // required parameter through its own `quadraui::FormDialog` host.
     if crate::param_prompt::has_prompt(id) {
-        return (true, None, NO_VISIBLE_EFFECT.contains(&id));
+        return (true, None);
     }
     // Same shape as the picker check above: `edit.paste` needs a
     // `text`/`at` this function's `(session, id)` signature has no
@@ -208,7 +131,7 @@ fn classify(session: &Session, id: &str) -> (bool, Option<String>, bool) {
     // unsuppliable the way `unsuppliable_params` below would classify
     // it.
     if id == "edit.paste" {
-        return (true, None, false);
+        return (true, None);
     }
     // Same shape again: `file.open`/`file.saveAs` need a `path` this
     // function's `(session, id)` signature has no `Backend` to fill in,
@@ -225,18 +148,18 @@ fn classify(session: &Session, id: &str) -> (bool, Option<String>, bool) {
         id,
         "file.open" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf"
     ) {
-        return (true, None, false);
+        return (true, None);
     }
     // The opposite override: a row `unsuppliable_params` would leave
     // enabled (every param really is optional) but that this app still
     // has nothing to show for — see `no_terminal_surface`'s own doc.
     if let Some(reason) = no_terminal_surface(id) {
-        return (false, Some(reason.to_string()), true);
+        return (false, Some(reason.to_string()));
     }
     if let Some(fields) = unsuppliable_params(spec.params) {
-        return (false, Some(format!("needs {fields}")), true);
+        return (false, Some(format!("needs {fields}")));
     }
-    (true, None, NO_VISIBLE_EFFECT.contains(&id))
+    (true, None)
 }
 
 /// Why `id` is disabled when it creates engine-side state this app's
@@ -487,9 +410,6 @@ impl CommandPalette {
             .iter()
             .enumerate()
             .filter_map(|(idx, entry)| {
-                if entry.hidden {
-                    return None;
-                }
                 let (score, positions) = match_entry(entry, &query)?;
                 Some((score, idx, positions))
             })
@@ -847,13 +767,7 @@ mod tests {
     fn fuzzy_query_narrows_to_matching_labels() {
         let s = session();
         let mut palette = CommandPalette::open(&s);
-        // Not `CATALOG.len()`: an empty query still drops every hidden
-        // row (`entries(&s).iter().filter(|e| e.hidden).count()` of
-        // them) — see `every_hidden_id_is_absent_even_with_an_empty_query`
-        // below for the dedicated assertion.
-        let visible = entries(&s).iter().filter(|e| !e.hidden).count();
-        assert_eq!(palette.filtered().len(), visible);
-        assert!(visible < CATALOG.len(), "hiding should drop some rows");
+        assert_eq!(palette.filtered().len(), CATALOG.len());
 
         for c in "bold".chars() {
             assert_eq!(
@@ -895,8 +809,6 @@ mod tests {
             "home.columnWidth",
             "home.rowHeight",
             "home.defaultWidth",
-            "edit.goTo",
-            "data.sort",
         ] {
             let entry = all.iter().find(|e| e.id == id).expect(id);
             assert!(entry.enabled, "{id}: {:?}", entry.disabled_reason);
@@ -912,65 +824,5 @@ mod tests {
             palette.handle_key(&Key::Named(NamedKey::Escape), &Modifiers::default()),
             Outcome::Closed
         );
-    }
-
-    /// Every id in [`NO_VISIBLE_EFFECT`] is hidden — not just
-    /// disabled — even though its command is otherwise runnable.
-    #[test]
-    fn every_no_visible_effect_id_is_hidden() {
-        let s = session();
-        let all = entries(&s);
-        for &id in NO_VISIBLE_EFFECT {
-            let matches: Vec<&Entry> = all.iter().filter(|e| e.id == id).collect();
-            assert!(!matches.is_empty(), "{id} should be in the catalog");
-            for entry in matches {
-                assert!(entry.hidden, "{id} should be hidden");
-            }
-        }
-    }
-
-    /// An entry `unsuppliable_params` disables, with no `picker`/`prompt`
-    /// override to make it runnable anyway, is hidden rather than shown
-    /// disabled — `insert.equation`'s required `latex` is exactly that
-    /// shape (see `a_command_needing_a_param_the_app_cannot_supply_is_disabled_with_a_reason`
-    /// above).
-    #[test]
-    fn an_unsuppliable_entry_with_no_prompt_or_picker_is_hidden() {
-        let s = session();
-        let all = entries(&s);
-        let equation = all
-            .iter()
-            .find(|e| e.id == "insert.equation")
-            .expect("insert.equation is in the catalog");
-        assert!(!equation.enabled);
-        assert!(!equation.picker);
-        assert!(!equation.prompt);
-        assert!(equation.hidden, "insert.equation should be hidden");
-    }
-
-    /// `Entry` itself has no `CATALOG` placement for Undo (`menu.rs`'s
-    /// own doc covers why), so this exercises `classify` directly via
-    /// `gridcraft_engine::find_command` the same way `menu.rs`'s
-    /// `undo_redo_items` does: disabled purely by the engine's own
-    /// precondition (nothing to undo yet) stays visible, not hidden —
-    /// unlike every shape the two tests above cover.
-    #[test]
-    fn a_precondition_disabled_entry_stays_visible_and_greyed() {
-        let s = session();
-        let (enabled, reason, hidden) = classify(&s, "edit.undo");
-        assert!(!enabled, "a fresh workbook has nothing to undo");
-        assert!(reason.is_some());
-        assert!(!hidden, "a precondition-disabled row should stay visible");
-    }
-
-    /// An empty query shows every entry's own hidden rows too — hiding
-    /// isn't query-dependent.
-    #[test]
-    fn every_hidden_id_is_absent_even_with_an_empty_query() {
-        let s = session();
-        let palette = CommandPalette::open(&s);
-        for entry in palette.filtered() {
-            assert!(!entry.hidden, "{} should not be in filtered()", entry.id);
-        }
     }
 }
