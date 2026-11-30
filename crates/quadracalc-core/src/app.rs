@@ -1995,7 +1995,10 @@ impl AppLogic for CalcApp {
                     Reaction::Redraw
                 }
                 PromptOutcome::Submit(id, params) => {
-                    match self.sync_selection().and_then(|()| self.execute(id, params)) {
+                    match self
+                        .sync_selection()
+                        .and_then(|()| self.execute(id, params))
+                    {
                         Ok(_) => self.param_prompt = None,
                         Err(e) => {
                             if let Some(prompt) = self.param_prompt.as_mut() {

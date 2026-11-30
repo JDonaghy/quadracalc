@@ -339,25 +339,28 @@ impl ParamPrompt {
         let (title, fields) = spec_for(session, id)?;
         let ok_id = WidgetId::new(format!("quadracalc-param-prompt:{id}:ok"));
         let cancel_id = WidgetId::new(format!("quadracalc-param-prompt:{id}:cancel"));
-        let mut dialog = FormDialog::new(WidgetId::new(format!("quadracalc-param-prompt:{id}")), title)
-            .with_buttons(vec![
-                DialogButton {
-                    id: cancel_id,
-                    label: "Cancel".to_string(),
-                    is_default: false,
-                    is_cancel: true,
-                    tint: None,
-                    spec: None,
-                },
-                DialogButton {
-                    id: ok_id,
-                    label: "OK".to_string(),
-                    is_default: true,
-                    is_cancel: false,
-                    tint: None,
-                    spec: None,
-                },
-            ]);
+        let mut dialog = FormDialog::new(
+            WidgetId::new(format!("quadracalc-param-prompt:{id}")),
+            title,
+        )
+        .with_buttons(vec![
+            DialogButton {
+                id: cancel_id,
+                label: "Cancel".to_string(),
+                is_default: false,
+                is_cancel: true,
+                tint: None,
+                spec: None,
+            },
+            DialogButton {
+                id: ok_id,
+                label: "OK".to_string(),
+                is_default: true,
+                is_cancel: false,
+                tint: None,
+                spec: None,
+            },
+        ]);
         dialog.form = Some(Form {
             id: WidgetId::new(format!("quadracalc-param-prompt:{id}:form")),
             fields: fields.iter().map(Field::to_form_field).collect(),
@@ -456,9 +459,7 @@ impl ParamPrompt {
     fn apply_form_event(&mut self, event: &FormEvent) {
         match event {
             FormEvent::TextInputChanged { id, value } => self.set_text_value(*id, value.clone()),
-            FormEvent::DropdownChanged { id, selected_idx } => {
-                self.set_choice(*id, *selected_idx)
-            }
+            FormEvent::DropdownChanged { id, selected_idx } => self.set_choice(*id, *selected_idx),
             _ => {}
         }
     }
