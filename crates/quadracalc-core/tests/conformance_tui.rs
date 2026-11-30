@@ -242,6 +242,18 @@ fn tui_rejected_formula_stays_in_editor() {
     scenarios::rejected_formula_stays_in_editor(&mut driver);
 }
 
+#[test]
+fn tui_rename_sheet_from_palette() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::rename_sheet_from_palette(&mut driver);
+}
+
+#[test]
+fn tui_set_column_width_from_palette() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::set_column_width_from_palette(&mut driver);
+}
+
 /// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`

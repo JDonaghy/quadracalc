@@ -1172,3 +1172,72 @@ pub fn rejected_formula_stays_in_editor<D: ConformanceDriver>(d: &mut D) {
          not wherever the rejected Enter's own move would have landed"
     );
 }
+
+/// "Rename Sheet…" from the palette opens a generic parameter prompt
+/// (issue #68) rather than disabling the row for a `name` this app has
+/// no other way to supply. Typing replaces the default (the current
+/// sheet's own name), and Enter both commits that field and submits the
+/// prompt — every entry in `crate::param_prompt`'s table is a single
+/// field, so there's no second field to tab to first. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn rename_sheet_from_palette<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Rename");
+    // Not `screen_has("Rename Sheet")`: the matched "Rename" prefix and
+    // the unmatched " Sheet" remainder paint as two separately-styled
+    // (and so separately-recorded) text runs on a pixel backend, even
+    // though a `TuiDriver` character-grid cell paints the whole label as
+    // one run regardless of its highlight — `screen_has` only matches
+    // within a single run, so a needle straddling that boundary would
+    // be backend-dependent.
+    assert!(
+        d.screen_has("Rename"),
+        "the palette should offer something matching \"Rename\" once typed"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("Sheet1"),
+        "the prompt should default the name field to the current sheet's own name"
+    );
+
+    d.type_text("Budget");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    assert!(
+        d.screen_has("Budget"),
+        "the tab bar should show the new name once the prompt submits"
+    );
+}
+
+/// "Column Width…" from the palette opens the same kind of prompt,
+/// defaulting to the active cell's own column width in characters. A
+/// value too long for the sheet's default width is clipped
+/// (`quadraui::CellGrid`'s own per-cell clip, not a spill into an empty
+/// neighbour) until the column is widened. Needs a blank `CalcApp::new()`
+/// as its fixture.
+pub fn set_column_width_from_palette<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    let long = "Annual Budget Report";
+    d.type_text(long);
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        !d.screen_has(long),
+        "the sheet's default column width should clip a value this long"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Up); // back to A1
+    d.dispatch(ctrl_shift_p());
+    d.type_text("column width");
+    assert!(
+        d.screen_has("Column Width"),
+        "the palette should offer Column Width once typed"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    d.type_text("30");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+
+    assert!(
+        d.screen_has(long),
+        "widening the column to 30 characters should show the whole value"
+    );
+}

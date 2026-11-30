@@ -54,6 +54,7 @@ use crate::formula_bar::{self, Bands};
 use crate::function_picker::{self, FunctionPicker, Outcome as FunctionPickerOutcome};
 use crate::menu;
 use crate::palette::{CommandPalette, Outcome as PaletteOutcome};
+use crate::param_prompt::{self, ParamPrompt, PromptOutcome};
 use crate::quit_dialog::{QuitDialog, QuitOutcome};
 use crate::sheet_view::SheetView;
 use crate::sheets;
@@ -114,6 +115,14 @@ pub struct CalcApp {
     /// and `format_picker`: every event routes here instead of the grid
     /// while `Some`.
     function_picker: Option<FunctionPicker>,
+    /// Open while a catalog command whose only missing parameter
+    /// `crate::param_prompt` can supply (a sheet rename, a column
+    /// width, …) is being collected — opened by `PaletteOutcome::Prompt`
+    /// or the equivalent menu dispatch in `run_command_id`, in place of
+    /// running that command directly. Modal exactly like `palette`,
+    /// `format_picker` and `function_picker`: every event routes here
+    /// instead of the grid while `Some`.
+    param_prompt: Option<ParamPrompt>,
     /// "Level 2" app commands an MCP client (or `quadraui::control::cli`)
     /// drives this app with — see `crate::agent`'s module doc. Swapped
     /// out for the duration of each `run_command` call per
@@ -345,6 +354,7 @@ impl CalcApp {
             palette: None,
             format_picker: None,
             function_picker: None,
+            param_prompt: None,
             commands: agent::registry(),
             agent_refresh_pending: false,
             sheet_cursors: sheets::SheetCursors::default(),
@@ -1764,6 +1774,13 @@ impl AppLogic for CalcApp {
         if let Some(picker) = &self.format_picker {
             picker.render(&mut layout, backend);
         }
+        // Mutually exclusive with the palette and the format picker too
+        // (`handle`'s own modal-routing order again) — same "paints
+        // last, through the same `ScreenLayout`" reasoning as
+        // `format_picker` above.
+        if let Some(prompt) = &self.param_prompt {
+            prompt.render(&mut layout, backend);
+        }
         // Mutually exclusive with both the palette and the format picker
         // (`handle`'s own modal-routing order again), so "paints last"
         // never actually layers it over either in practice — same
@@ -1907,6 +1924,11 @@ impl AppLogic for CalcApp {
                     self.format_picker = FormatPicker::open(id);
                     Reaction::Redraw
                 }
+                PaletteOutcome::Prompt(id) => {
+                    self.palette = None;
+                    self.param_prompt = ParamPrompt::open(&self.session, id);
+                    Reaction::Redraw
+                }
                 PaletteOutcome::PickFunction(id) => {
                     self.palette = None;
                     match self.open_function_picker(id) {
@@ -1952,6 +1974,39 @@ impl AppLogic for CalcApp {
                     Reaction::Redraw
                 }
                 PickerOutcome::Ignored => Reaction::Continue,
+            };
+        }
+        // The parameter prompt is modal exactly like the palette and
+        // the format picker above — every event routes here instead of
+        // the grid while it's open. An engine error from `execute`
+        // below is shown inside the dialog (`ParamPrompt::set_error`)
+        // rather than closing it, so a rejected value can be corrected
+        // without retyping everything — the same "keep editing" shape
+        // issue #67 gave cell editing.
+        if let Some(prompt) = self.param_prompt.as_mut() {
+            if matches!(event, UiEvent::WindowResized { .. }) {
+                self.refresh(backend);
+                return Reaction::Continue;
+            }
+            return match prompt.handle_event(&event, backend) {
+                PromptOutcome::Changed => Reaction::Redraw,
+                PromptOutcome::Closed => {
+                    self.param_prompt = None;
+                    Reaction::Redraw
+                }
+                PromptOutcome::Submit(id, params) => {
+                    match self.sync_selection().and_then(|()| self.execute(id, params)) {
+                        Ok(_) => self.param_prompt = None,
+                        Err(e) => {
+                            if let Some(prompt) = self.param_prompt.as_mut() {
+                                prompt.set_error(&e.to_string());
+                            }
+                        }
+                    }
+                    self.refresh(backend);
+                    Reaction::Redraw
+                }
+                PromptOutcome::Ignored => Reaction::Continue,
             };
         }
         // The function picker is modal exactly like the palette and the
@@ -3550,6 +3605,23 @@ impl CalcApp {
                 // it hands back resolves here by construction.
                 // Surfaced rather than silently dropped in case a
                 // future catalog id rename ever desyncs the two.
+                None => {
+                    self.error = Some(format!("no catalog entry for \"{id_str}\""));
+                }
+            }
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        // Same "open a dialog instead of running it" branch the
+        // palette's own `PaletteOutcome::Prompt` uses — a menu click on
+        // Rename Sheet/Column Width/Row Height/Default Width needs the
+        // same parameter prompt, just reached from the menu instead of
+        // the palette.
+        if param_prompt::has_prompt(id_str) {
+            match Self::catalog_id(id_str) {
+                Some(cid) => self.param_prompt = ParamPrompt::open(&self.session, cid),
+                // Unreachable today, for the same reason as the
+                // `format_picker::has_picker` arm above.
                 None => {
                     self.error = Some(format!("no catalog entry for \"{id_str}\""));
                 }
