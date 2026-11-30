@@ -1995,8 +1995,25 @@ impl AppLogic for CalcApp {
                     Reaction::Redraw
                 }
                 PromptOutcome::Submit(id, params) => {
-                    match self.sync_selection().and_then(|()| self.execute(id, params)) {
-                        Ok(_) => self.param_prompt = None,
+                    match self
+                        .sync_selection()
+                        .and_then(|()| self.execute(id, params))
+                    {
+                        Ok(value) => {
+                            self.param_prompt = None;
+                            // `edit.goTo` moves the *engine's* selection
+                            // (`sync_selection` only ever pushes the
+                            // grid's own cursor the other way), so this
+                            // is the one id whose result this module
+                            // reads back onto `self.grid.cursor` itself
+                            // — same as a find step landing on a match.
+                            if id == "edit.goTo"
+                                && let Some(active) = value.get("active").and_then(Value::as_str)
+                                && let Some(addr) = Address::parse(active)
+                            {
+                                self.go_to_cell((addr.row as usize, addr.col as usize), backend);
+                            }
+                        }
                         Err(e) => {
                             if let Some(prompt) = self.param_prompt.as_mut() {
                                 prompt.set_error(&e.to_string());
@@ -2112,6 +2129,22 @@ impl AppLogic for CalcApp {
             && let Some(reaction) = self.route_to_find(&event, backend)
         {
             return reaction;
+        }
+        // Ctrl+G (Cmd+G on macOS) opens Go To — the engine's own
+        // shortcut hint for `edit.goTo` (`gridcraft_engine`'s catalog
+        // doc string). Outside an active edit, like every other
+        // shortcut here, and reached directly rather than through the
+        // palette (the palette still finds the same row by name).
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && (modifiers.ctrl || modifiers.cmd)
+            && !modifiers.shift
+            && matches!(key, Key::Char('g' | 'G'))
+        {
+            self.param_prompt = ParamPrompt::open(&self.session, "edit.goTo");
+            self.refresh(backend);
+            return Reaction::Redraw;
         }
         // Ctrl+Shift+P (Cmd+Shift+P on macOS), or a bare `:` on a
         // TUI-shaped backend, opens the palette — outside an active

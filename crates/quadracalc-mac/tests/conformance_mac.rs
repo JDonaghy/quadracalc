@@ -254,3 +254,21 @@ fn mac_set_column_width_from_palette() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::set_column_width_from_palette(&mut driver);
 }
+
+#[test]
+fn mac_dead_commands_are_absent_and_working_ones_present() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::dead_commands_are_absent_and_working_ones_present(&mut driver);
+}
+
+#[test]
+fn mac_sort_from_prompt_orders_rows() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::sort_from_prompt_orders_rows(&mut driver);
+}
+
+#[test]
+fn mac_go_to_jumps_the_cursor() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::go_to_jumps_the_cursor(&mut driver);
+}

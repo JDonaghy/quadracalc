@@ -1,10 +1,11 @@
 //! Generic parameter prompt for a catalog command whose only obstacle is
 //! a required field this app has no other way to supply: `sheet.rename`'s
-//! `name`, `home.columnWidth`'s `chars`, `home.rowHeight`'s `points` and
-//! `home.defaultWidth`'s `width` today, with room in [`Target`] for a
-//! later entry (`data.sort`'s `keys: [{column, order}]`) whose fields
-//! wrap into a nested array of objects instead of sitting at the params'
-//! top level.
+//! `name`, `home.columnWidth`'s `chars`, `home.rowHeight`'s `points`,
+//! `home.defaultWidth`'s `width`, `edit.goTo`'s `reference` and
+//! `data.sort`'s `keys: [{column, order}]` — the last one exercises
+//! [`Target::ArrayField`] (several fields building one object inside a
+//! nested array) and [`FieldValue::Choice`] (a fixed choice, `order`'s
+//! ascending/descending) together.
 //!
 //! [`spec_for`] is this module's one table: a command id maps to a
 //! dialog title and a list of fields, each with a default read from
@@ -29,16 +30,20 @@
 //! value, the same "keep editing, don't lose what was typed" shape
 //! issue #67 gave cell editing.
 //!
-//! Every field here is single-line (a name, a count, a fixed choice),
-//! so Enter committing it (`FormEvent::TextInputCommitted`, which
-//! [`quadraui::FormDialog`]'s own keyboard model fires on Enter while no
-//! button has focus) is treated as submitting the whole prompt rather
-//! than just the one field — one keystroke beyond typing the value runs
-//! the command, matching this module's own conformance scenarios
-//! (`tests/conformance/mod.rs`'s `rename_sheet_from_palette` et al.).
-//! That shortcut assumes a prompt never needs to tab between fields
-//! before submitting; the first multi-field entry (`data.sort`) will
-//! need to revisit it.
+//! Every text/number field is single-line, so Enter committing one
+//! (`FormEvent::TextInputCommitted`, which [`quadraui::FormDialog`]'s
+//! own keyboard model fires on Enter while no button has focus) submits
+//! the whole prompt when it's the *last* field in [`spec_for`]'s own
+//! order, and otherwise just advances focus to the next one — the same
+//! place Tab would land, so repeatedly pressing Enter walks every field
+//! and submits once it reaches the end. A single-field prompt (every
+//! entry but `data.sort`) submits on its only field's first Enter, which
+//! is this module's own conformance scenarios' shortcut
+//! (`tests/conformance/mod.rs`'s `rename_sheet_from_palette` et al.). A
+//! trailing `FieldValue::Choice` field has no `TextInputCommitted` of its
+//! own to submit on (`FieldKind::Dropdown` commits on Up/Down, not
+//! Enter) — `spec_for` puts `data.sort`'s choice field first and its
+//! text field last so the prompt still ends on one Enter commits.
 
 use gridcraft_engine::Session;
 use quadraui::{
@@ -53,7 +58,12 @@ use serde_json::{Map, Value, json};
 pub fn has_prompt(id: &str) -> bool {
     matches!(
         id,
-        "sheet.rename" | "home.columnWidth" | "home.rowHeight" | "home.defaultWidth"
+        "sheet.rename"
+            | "home.columnWidth"
+            | "home.rowHeight"
+            | "home.defaultWidth"
+            | "edit.goTo"
+            | "data.sort"
     )
 }
 
@@ -65,10 +75,9 @@ enum Target {
     Top(&'static str),
     /// `{ <array>: [ { …, <field>: value, … } ] }` — `index` is which
     /// element of `array` this field's value belongs to, so several
-    /// fields sharing an `index` build one object inside it (a future
-    /// `data.sort` entry's `keys: [{column, order}]`, one field each
-    /// for `column` and `order`, both at `index: 0`).
-    #[allow(dead_code)] // No table entry uses this yet — see this module's top doc.
+    /// fields sharing an `index` build one object inside it
+    /// (`data.sort`'s `keys: [{column, order}]`, one field each for
+    /// `column` and `order`, both at `index: 0`).
     ArrayField {
         array: &'static str,
         index: usize,
@@ -91,10 +100,12 @@ enum FieldValue {
     Number(String),
     /// A fixed choice, committed immediately on every Up/Down move
     /// ([`FieldKind::Dropdown`]'s own contract — there's no separate
-    /// open/confirm step to wait for).
-    #[allow(dead_code)] // No table entry uses this yet — see this module's top doc.
+    /// open/confirm step to wait for). `options`' first element of each
+    /// pair is the label shown in the dropdown; the second is the value
+    /// actually submitted (`data.sort`'s own `order` needs the engine's
+    /// `asc`/`desc` tokens, not the "A to Z"/"Z to A" a reader wants).
     Choice {
-        options: &'static [&'static str],
+        options: &'static [(&'static str, &'static str)],
         selected: usize,
     },
 }
@@ -127,6 +138,24 @@ impl Field {
         }
     }
 
+    fn choice(
+        id_suffix: &str,
+        label: &'static str,
+        target: Target,
+        options: &'static [(&'static str, &'static str)],
+        default_idx: usize,
+    ) -> Self {
+        Self {
+            id: WidgetId::new(format!("quadracalc-param-prompt:{id_suffix}")),
+            label,
+            target,
+            value: FieldValue::Choice {
+                options,
+                selected: default_idx,
+            },
+        }
+    }
+
     /// This field's live [`FormField`] — a single-line [`FieldKind`]
     /// seeded so the first keystroke replaces the whole default (select
     /// all, cursor at the end), the same convention `crate::find`'s own
@@ -143,7 +172,10 @@ impl Field {
                 }
             }
             FieldValue::Choice { options, selected } => FieldKind::Dropdown {
-                options: options.iter().map(|o| StyledText::plain(*o)).collect(),
+                options: options
+                    .iter()
+                    .map(|(label, _)| StyledText::plain(*label))
+                    .collect(),
                 selected_idx: *selected,
             },
         };
@@ -222,6 +254,49 @@ fn spec_for(session: &Session, id: &str) -> Option<(&'static str, Vec<Field>)> {
                 )],
             ))
         }
+        "edit.goTo" => Some((
+            "Go To",
+            vec![Field::text(
+                "edit.goTo:reference",
+                "Reference",
+                Target::Top("reference"),
+                String::new(),
+            )],
+        )),
+        // `order` first and `column` last: a trailing `FieldValue::Choice`
+        // has no `TextInputCommitted` of its own to submit the prompt on
+        // — see this module's top doc.
+        "data.sort" => {
+            let column = doc
+                .map(|d| crate::address::column_label(d.selection.active.col))
+                .unwrap_or_else(|| "A".to_string());
+            Some((
+                "Sort",
+                vec![
+                    Field::choice(
+                        "data.sort:order",
+                        "Order",
+                        Target::ArrayField {
+                            array: "keys",
+                            index: 0,
+                            field: "order",
+                        },
+                        &[("A to Z", "asc"), ("Z to A", "desc")],
+                        0,
+                    ),
+                    Field::text(
+                        "data.sort:column",
+                        "Column",
+                        Target::ArrayField {
+                            array: "keys",
+                            index: 0,
+                            field: "column",
+                        },
+                        column,
+                    ),
+                ],
+            ))
+        }
         _ => None,
     }
 }
@@ -267,9 +342,13 @@ fn build_params(fields: &[Field]) -> Result<Value, String> {
                     .map_err(|_| format!("{}: not a number", field.label))?;
                 json!(n)
             }
-            FieldValue::Choice { options, selected } => {
-                Value::String(options.get(*selected).copied().unwrap_or_default().into())
-            }
+            FieldValue::Choice { options, selected } => Value::String(
+                options
+                    .get(*selected)
+                    .map(|(_, value)| *value)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
         };
         match field.target {
             Target::Top(name) => {
@@ -339,25 +418,28 @@ impl ParamPrompt {
         let (title, fields) = spec_for(session, id)?;
         let ok_id = WidgetId::new(format!("quadracalc-param-prompt:{id}:ok"));
         let cancel_id = WidgetId::new(format!("quadracalc-param-prompt:{id}:cancel"));
-        let mut dialog = FormDialog::new(WidgetId::new(format!("quadracalc-param-prompt:{id}")), title)
-            .with_buttons(vec![
-                DialogButton {
-                    id: cancel_id,
-                    label: "Cancel".to_string(),
-                    is_default: false,
-                    is_cancel: true,
-                    tint: None,
-                    spec: None,
-                },
-                DialogButton {
-                    id: ok_id,
-                    label: "OK".to_string(),
-                    is_default: true,
-                    is_cancel: false,
-                    tint: None,
-                    spec: None,
-                },
-            ]);
+        let mut dialog = FormDialog::new(
+            WidgetId::new(format!("quadracalc-param-prompt:{id}")),
+            title,
+        )
+        .with_buttons(vec![
+            DialogButton {
+                id: cancel_id,
+                label: "Cancel".to_string(),
+                is_default: false,
+                is_cancel: true,
+                tint: None,
+                spec: None,
+            },
+            DialogButton {
+                id: ok_id,
+                label: "OK".to_string(),
+                is_default: true,
+                is_cancel: false,
+                tint: None,
+                spec: None,
+            },
+        ]);
         dialog.form = Some(Form {
             id: WidgetId::new(format!("quadracalc-param-prompt:{id}:form")),
             fields: fields.iter().map(Field::to_form_field).collect(),
@@ -417,15 +499,25 @@ impl ParamPrompt {
                     PromptOutcome::Ignored
                 }
             }
-            // Every field here is single-line, so Enter committing one
-            // (no button focused) submits the whole prompt — see this
-            // module's top doc.
+            // Enter committing a text/number field (no button focused)
+            // submits the prompt once it's the last field, otherwise it
+            // advances focus to the next one — see this module's top
+            // doc.
             Handled::Event(FormDialogAction::FormAction(FormEvent::TextInputCommitted {
                 id,
                 value,
             })) => {
                 self.set_text_value(id, value);
-                self.try_submit()
+                match self.fields.iter().position(|f| f.id == id) {
+                    Some(i) if i + 1 < self.fields.len() => {
+                        let next = self.fields[i + 1].id;
+                        if let Some(form) = &mut self.dialog.form {
+                            form.focused_field = Some(next);
+                        }
+                        PromptOutcome::Changed
+                    }
+                    _ => self.try_submit(),
+                }
             }
             Handled::Event(FormDialogAction::FormAction(event)) => {
                 self.apply_form_event(&event);
@@ -456,9 +548,7 @@ impl ParamPrompt {
     fn apply_form_event(&mut self, event: &FormEvent) {
         match event {
             FormEvent::TextInputChanged { id, value } => self.set_text_value(*id, value.clone()),
-            FormEvent::DropdownChanged { id, selected_idx } => {
-                self.set_choice(*id, *selected_idx)
-            }
+            FormEvent::DropdownChanged { id, selected_idx } => self.set_choice(*id, *selected_idx),
             _ => {}
         }
     }
@@ -519,10 +609,56 @@ mod tests {
             "home.columnWidth",
             "home.rowHeight",
             "home.defaultWidth",
+            "edit.goTo",
+            "data.sort",
         ] {
             assert!(has_prompt(id), "{id}");
             let (_, fields) = spec_for(&s, id).unwrap_or_else(|| panic!("{id} has no prompt"));
             assert!(!fields.is_empty(), "{id}");
+        }
+    }
+
+    /// `data.sort`'s two fields share `index: 0` of `keys`, so typing a
+    /// column and pressing Enter twice (the second Enter on the last
+    /// field, per this module's top doc) submits `{keys: [{column,
+    /// order}]}` without ever touching the `order` dropdown — it keeps
+    /// its default, ascending.
+    #[test]
+    fn data_sort_builds_a_nested_keys_array_from_its_default_order_and_a_typed_column() {
+        let s = session();
+        let mut prompt = ParamPrompt::open(&s, "data.sort").unwrap();
+        let b = backend();
+        let tab = UiEvent::KeyPressed {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        };
+        prompt.handle_event(&tab, &b); // order -> column
+        for c in "B".chars() {
+            let key = UiEvent::KeyPressed {
+                key: Key::Char(c),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            };
+            prompt.handle_event(&key, &b);
+        }
+        let enter = UiEvent::KeyPressed {
+            key: Key::Named(NamedKey::Enter),
+            modifiers: Modifiers::default(),
+            repeat: false,
+        };
+        match prompt.handle_event(&enter, &b) {
+            PromptOutcome::Submit(id, params) => {
+                assert_eq!(id, "data.sort");
+                assert_eq!(
+                    params,
+                    json!({ "keys": [ { "order": "asc", "column": "B" } ] })
+                );
+            }
+            other => panic!(
+                "expected Submit: {}",
+                matches!(other, PromptOutcome::Changed)
+            ),
         }
     }
 

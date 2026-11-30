@@ -254,6 +254,24 @@ fn tui_set_column_width_from_palette() {
     scenarios::set_column_width_from_palette(&mut driver);
 }
 
+#[test]
+fn tui_dead_commands_are_absent_and_working_ones_present() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::dead_commands_are_absent_and_working_ones_present(&mut driver);
+}
+
+#[test]
+fn tui_sort_from_prompt_orders_rows() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::sort_from_prompt_orders_rows(&mut driver);
+}
+
+#[test]
+fn tui_go_to_jumps_the_cursor() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::go_to_jumps_the_cursor(&mut driver);
+}
+
 /// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`
