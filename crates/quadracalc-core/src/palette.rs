@@ -22,11 +22,13 @@
 //! its parameters is otherwise suppliable — see `no_terminal_surface`'s
 //! own doc.
 //!
-//! Three exceptions, all shown enabled and routed around a plain
+//! Four exceptions, all shown enabled and routed around a plain
 //! `Outcome::Run`: an id `crate::format_picker::has_picker` knows
 //! (`Outcome::Pick`) opens that module's choice dialog to collect the
-//! parameter, an id `crate::function_picker::has_picker` knows
-//! (`Outcome::PickFunction`) opens the Formulas tab's searchable
+//! parameter, an id `crate::param_prompt::has_prompt` knows
+//! (`Outcome::Prompt`) opens a `quadraui::FormDialog` instead (a sheet
+//! rename, a column width, …), an id `crate::function_picker::has_picker`
+//! knows (`Outcome::PickFunction`) opens the Formulas tab's searchable
 //! function list instead of running `formulas.insertFunction`/a category
 //! id generically, and `edit.paste` is shown enabled too — `app.rs`'s
 //! own `Outcome::Run` dispatch special-cases that one id to
@@ -70,6 +72,11 @@ pub struct Entry {
     /// (`Outcome::Run`). Only ever `true` when `enabled` is too — see
     /// `classify`.
     pub picker: bool,
+    /// Whether running this entry opens a [`crate::param_prompt::ParamPrompt`]
+    /// (`Outcome::Prompt`) instead of running the command directly.
+    /// Only ever `true` when `enabled` is too, and mutually exclusive
+    /// with `picker` — see `classify`.
+    pub prompt: bool,
 }
 
 /// One row per `CATALOG` entry, each classified against `session`: no
@@ -90,6 +97,7 @@ pub fn entries(session: &Session) -> Vec<Entry> {
                 enabled,
                 disabled_reason,
                 picker: enabled && crate::format_picker::has_picker(id),
+                prompt: enabled && crate::param_prompt::has_prompt(id),
             }
         })
         .collect()
@@ -107,6 +115,11 @@ fn classify(session: &Session, id: &str) -> (bool, Option<String>) {
     // parameter through its own dialog host, so a required field here
     // doesn't disable the row the way `unsuppliable_params` below would.
     if crate::format_picker::has_picker(id) {
+        return (true, None);
+    }
+    // Same shape: `crate::param_prompt` can supply this command's own
+    // required parameter through its own `quadraui::FormDialog` host.
+    if crate::param_prompt::has_prompt(id) {
         return (true, None);
     }
     // Same shape as the picker check above: `edit.paste` needs a
@@ -326,6 +339,10 @@ pub enum Outcome {
     /// supplies: close the palette and open a `FormatPicker` for this
     /// id instead of running it directly.
     Pick(&'static str),
+    /// The highlighted row needs a parameter `crate::param_prompt`
+    /// supplies: close the palette and open a `ParamPrompt` for this id
+    /// instead of running it directly.
+    Prompt(&'static str),
     /// The highlighted row is one `crate::function_picker::has_picker`
     /// claims (`formulas.insertFunction` or a Function Library category):
     /// close the palette and open a `FunctionPicker` instead of running
@@ -421,6 +438,8 @@ impl CommandPalette {
                     Outcome::Ignored
                 } else if entry.picker {
                     Outcome::Pick(entry.id)
+                } else if entry.prompt {
+                    Outcome::Prompt(entry.id)
                 } else if crate::function_picker::has_picker(entry.id) {
                     Outcome::PickFunction(entry.id)
                 } else {
@@ -775,6 +794,26 @@ mod tests {
             palette.handle_key(&Key::Named(NamedKey::Enter), &Modifiers::default()),
             Outcome::Run("home.bold")
         );
+    }
+
+    /// Every id `crate::param_prompt::has_prompt` knows (the generic
+    /// parameter-prompt table) classifies as enabled, with `prompt` set
+    /// so the palette routes it to `Outcome::Prompt` rather than
+    /// `Outcome::Run`.
+    #[test]
+    fn every_param_prompt_id_is_enabled_and_routed_to_prompt() {
+        let s = session();
+        let all = entries(&s);
+        for id in [
+            "sheet.rename",
+            "home.columnWidth",
+            "home.rowHeight",
+            "home.defaultWidth",
+        ] {
+            let entry = all.iter().find(|e| e.id == id).expect(id);
+            assert!(entry.enabled, "{id}: {:?}", entry.disabled_reason);
+            assert!(entry.prompt, "{id} should route to a param prompt");
+        }
     }
 
     #[test]

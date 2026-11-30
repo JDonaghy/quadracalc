@@ -71,6 +71,55 @@ fn renaming_a_sheet_updates_its_tab() {
     assert_eq!(app.sheet_names(), vec!["Costs".to_string()]);
 }
 
+/// The palette's "Rename Sheet…" row opens a generic parameter prompt
+/// (issue #68) seeded with the active sheet's own name; typing replaces
+/// that default (the same "select all on open" convention
+/// `crate::find`'s own query box uses) and Enter both commits the field
+/// and submits the prompt, running `sheet.rename` for real. Core-level
+/// coverage of the new `app.rs` dispatch path — `tests/conformance/mod.rs`'s
+/// `rename_sheet_from_palette` is the cross-backend, screen-level version
+/// of the same flow.
+#[test]
+fn rename_sheet_from_the_palette_prompt_updates_its_tab() {
+    let mut app = CalcApp::with_sample().unwrap();
+    let mut b = backend();
+    app.handle(
+        UiEvent::KeyPressed {
+            key: Key::Char('P'),
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        },
+        &mut b,
+    );
+    for c in "Rename".chars() {
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char(c),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+    }
+    press(&mut app, &mut b, NamedKey::Enter);
+    for c in "Budget".chars() {
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char(c),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+    }
+    press(&mut app, &mut b, NamedKey::Enter);
+    assert_eq!(app.sheet_names(), vec!["Budget".to_string()]);
+}
+
 #[test]
 fn activate_sheet_switches_the_active_index() {
     let mut app = app_with_two_sheets();

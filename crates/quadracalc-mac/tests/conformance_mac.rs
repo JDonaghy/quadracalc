@@ -242,3 +242,15 @@ fn mac_rejected_formula_stays_in_editor() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::rejected_formula_stays_in_editor(&mut driver);
 }
+
+#[test]
+fn mac_rename_sheet_from_palette() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::rename_sheet_from_palette(&mut driver);
+}
+
+#[test]
+fn mac_set_column_width_from_palette() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::set_column_width_from_palette(&mut driver);
+}

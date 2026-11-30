@@ -236,6 +236,18 @@ fn win_rejected_formula_stays_in_editor() {
     scenarios::rejected_formula_stays_in_editor(&mut driver);
 }
 
+#[test]
+fn win_rename_sheet_from_palette() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::rename_sheet_from_palette(&mut driver);
+}
+
+#[test]
+fn win_set_column_width_from_palette() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::set_column_width_from_palette(&mut driver);
+}
+
 /// Ignored: `WinDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,

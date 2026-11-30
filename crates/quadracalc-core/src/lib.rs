@@ -19,6 +19,7 @@ mod formula_bar;
 pub mod function_picker;
 mod menu;
 pub mod palette;
+mod param_prompt;
 mod quit_dialog;
 mod sheet_view;
 mod sheets;
