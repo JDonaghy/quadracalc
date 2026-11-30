@@ -108,10 +108,15 @@ pub fn menus_for(session: &Session, banded_rows: bool) -> Vec<MenuDef> {
 }
 
 /// One tab's items, catalog order, with a separator between groups.
+/// Hidden entries (`Entry::hidden` — `palette.rs`'s own doc covers which
+/// shapes set it) are skipped before the group-separator logic ever sees
+/// them, so a group every one of whose entries is hidden never leaves
+/// behind an orphaned separator, and a group with at least one visible
+/// entry still gets exactly one separator ahead of it.
 fn tab_items(entries: &[Entry], tab: &str) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
     let mut last_group: Option<&str> = None;
-    for e in entries.iter().filter(|e| e.tab == tab) {
+    for e in entries.iter().filter(|e| e.tab == tab && !e.hidden) {
         if last_group.is_some_and(|g| g != e.group) {
             items.push(separator());
         }
@@ -126,13 +131,15 @@ fn tab_items(entries: &[Entry], tab: &str) -> Vec<ContextMenuItem> {
 /// separator, then every Home catalog entry grouped into one
 /// [`ContextMenuItem::submenu`] per `Entry::group`, in the order each
 /// group is first encountered — catalog order, same as [`tab_items`]'s
-/// flat shape preserves for every other tab.
+/// flat shape preserves for every other tab. A group whose every entry
+/// is hidden (`Entry::hidden`) never gets a `groups` slot at all, so it
+/// never appears as an empty submenu.
 fn home_items(session: &Session, entries: &[Entry]) -> Vec<ContextMenuItem> {
     let mut items = undo_redo_items(session);
     items.push(separator());
 
     let mut groups: Vec<(&str, Vec<ContextMenuItem>)> = Vec::new();
-    for e in entries.iter().filter(|e| e.tab == "Home") {
+    for e in entries.iter().filter(|e| e.tab == "Home" && !e.hidden) {
         let item = classified_action(e);
         match groups.iter_mut().find(|(group, _)| *group == e.group) {
             Some((_, group_items)) => group_items.push(item),
@@ -428,6 +435,86 @@ mod tests {
             ),
             "Ctrl+Y"
         );
+    }
+
+    fn entry(tab: &'static str, group: &'static str, id: &'static str, hidden: bool) -> Entry {
+        Entry {
+            id,
+            tab,
+            group,
+            label: id,
+            enabled: true,
+            disabled_reason: None,
+            picker: false,
+            prompt: false,
+            hidden,
+        }
+    }
+
+    /// A group every one of whose entries is hidden never becomes an
+    /// empty `submenu` item — it's dropped entirely, the same way a
+    /// fully-filtered query drops every row from the palette's own
+    /// results. A sibling group with at least one visible entry still
+    /// gets its submenu.
+    #[test]
+    fn a_group_left_with_no_visible_entries_has_no_submenu() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let entries = vec![
+            entry("Home", "Vanishing", "home.vanishing", true),
+            entry("Home", "Staying", "home.staying", false),
+        ];
+        let items = home_items(&session, &entries);
+        assert!(
+            items
+                .iter()
+                .all(|i| i.label != StyledText::plain("Vanishing")),
+            "an all-hidden group should have no submenu item at all"
+        );
+        let staying = items
+            .iter()
+            .find(|i| i.label == StyledText::plain("Staying"))
+            .expect("a group with a visible entry should keep its submenu");
+        assert!(staying.submenu.is_some());
+    }
+
+    /// `tab_items` (every non-Home tab) drops a hidden entry the same
+    /// way, without leaving behind an orphaned separator.
+    #[test]
+    fn tab_items_skips_hidden_entries_and_their_separators() {
+        let entries = vec![
+            entry("Data", "GroupA", "data.visibleA", false),
+            entry("Data", "GroupB", "data.hiddenB", true),
+            entry("Data", "GroupC", "data.visibleC", false),
+        ];
+        let items = tab_items(&entries, "Data");
+        assert!(
+            items
+                .iter()
+                .all(|i| i.id != Some(WidgetId::new("data.hiddenB"))),
+            "the hidden entry should be absent"
+        );
+        // Exactly one separator, between the two surviving groups — not
+        // two, which a naive group-boundary check against the hidden
+        // middle entry would leave behind.
+        assert_eq!(items.iter().filter(|i| i.id.is_none()).count(), 1);
+    }
+
+    /// `Undo` is disabled purely by the engine's own precondition
+    /// (`can_undo`: nothing to undo yet) — not one of the shapes
+    /// `palette::classify` hides for — so on a fresh workbook it still
+    /// shows up, just greyed, rather than disappearing from the menu.
+    #[test]
+    fn undo_on_a_fresh_book_stays_visible_and_greyed() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let home = menus(&session)
+            .into_iter()
+            .find(|m| m.label == "&Home")
+            .unwrap();
+        let undo = find_recursive(&home.items, "edit.undo")
+            .expect("Undo should still be in the Home menu on a fresh book");
+        assert!(undo.disabled, "nothing to undo yet");
     }
 
     /// Every id #49 lists as already having a working keyboard shortcut
