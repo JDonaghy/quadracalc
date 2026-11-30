@@ -97,48 +97,23 @@ fn ctrl_shift_p_also_opens_the_palette() {
 }
 
 /// A catalog entry whose command needs a parameter the palette can't
-/// supply yet, with no `prompt`/`picker` override (`insert.equation`
-/// needs `latex`), is hidden from the palette's results entirely — it
-/// can never run here, so there's nothing useful to show even disabled.
+/// supply yet (`insert.equation` needs `latex`) is shown with its
+/// reason instead of being hidden, and Enter on it does nothing.
 /// `file.open`/`file.saveAs` also need a parameter this module can't
 /// supply (a path), but `app.rs`'s own dispatch answers it with a real
 /// file dialog, so those are shown enabled instead — see
 /// `palette::classify`'s own doc.
 #[test]
-fn an_unsuppliable_entry_with_no_override_is_hidden_from_results() {
+fn a_disabled_entry_shows_its_reason_and_does_not_run_on_enter() {
     let mut driver = driver();
     driver.type_char(':');
     type_str(&mut driver, "equation");
-    assert!(!driver.screen_contains("Equation"), "{}", driver.screen());
-}
+    assert!(driver.screen_contains("Equation"), "{}", driver.screen());
+    assert!(driver.screen_contains("needs"), "{}", driver.screen());
 
-/// A catalog entry `no_terminal_surface` disables (`insert.textBox`
-/// creates a floating object this view never paints) is hidden the same
-/// way, even though every one of its own params is optional.
-#[test]
-fn a_no_terminal_surface_entry_is_hidden_from_results() {
-    let mut driver = driver();
-    driver.type_char(':');
-    type_str(&mut driver, "text box");
-    assert!(!driver.screen_contains("Text Box"), "{}", driver.screen());
-}
-
-/// A command that runs and changes engine state this app's `CellGrid`
-/// never paints (`home.mergeCenter`) is hidden from the palette's
-/// results too, even though it's otherwise fully runnable.
-/// `home.alignLeft`, right next to it in the same catalog group, *is*
-/// rendered (`cell_style.rs` maps horizontal align), so it still shows.
-#[test]
-fn a_no_visible_effect_entry_is_hidden_while_its_working_neighbour_shows() {
-    let mut driver = driver();
-    driver.type_char(':');
-    type_str(&mut driver, "merge");
-    assert!(!driver.screen_contains("Merge"), "{}", driver.screen());
-    driver.press_named(NamedKey::Escape);
-
-    driver.type_char(':');
-    type_str(&mut driver, "align left");
-    assert!(driver.screen_contains("Align Left"), "{}", driver.screen());
+    driver.press_named(NamedKey::Enter);
+    // Still open — Enter on a disabled row is a no-op, not a run.
+    assert!(driver.screen_contains("Commands"), "{}", driver.screen());
 }
 
 /// Clear Contents run from the palette after moving the cursor off A1
