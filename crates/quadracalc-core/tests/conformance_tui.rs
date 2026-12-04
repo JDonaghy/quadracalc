@@ -266,6 +266,18 @@ fn tui_typing_then_arrow_still_commits_and_moves() {
     scenarios::typing_then_arrow_still_commits_and_moves(&mut driver);
 }
 
+#[test]
+fn tui_arrow_pointing_builds_sum_range() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::arrow_pointing_builds_sum_range(&mut driver);
+}
+
+#[test]
+fn tui_arrow_after_a_value_still_commits() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::arrow_after_a_value_still_commits(&mut driver);
+}
+
 /// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`

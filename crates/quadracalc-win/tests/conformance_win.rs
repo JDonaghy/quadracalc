@@ -260,6 +260,18 @@ fn win_typing_then_arrow_still_commits_and_moves() {
     scenarios::typing_then_arrow_still_commits_and_moves(&mut driver);
 }
 
+#[test]
+fn win_arrow_pointing_builds_sum_range() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::arrow_pointing_builds_sum_range(&mut driver);
+}
+
+#[test]
+fn win_arrow_after_a_value_still_commits() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::arrow_after_a_value_still_commits(&mut driver);
+}
+
 /// Ignored: `WinDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,

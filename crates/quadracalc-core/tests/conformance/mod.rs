@@ -1287,3 +1287,65 @@ pub fn typing_then_arrow_still_commits_and_moves<D: ConformanceDriver>(d: &mut D
         "the status bar's Enter/Edit indicator should disappear once the edit commits"
     );
 }
+
+/// Keyboard point mode (issue #76): with A1:A3 holding 1, 2 and 3, typing
+/// `=SUM(` into A5 and pointing with the arrow keys builds the range
+/// reference straight into the formula. Needs a blank `CalcApp::new()`
+/// as its fixture.
+pub fn arrow_pointing_builds_sum_range<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    for v in ["1", "2", "3"] {
+        d.type_text(v);
+        ConformanceDriver::press_named(d, NamedKey::Enter); // A1=1 -> A2, A2=2 -> A3, A3=3 -> A4
+    }
+    ConformanceDriver::press_named(d, NamedKey::Down); // A4 -> A5
+
+    d.type_text("=SUM(");
+    for _ in 0..4 {
+        ConformanceDriver::press_named(d, NamedKey::Up); // A5 -> A4 -> A3 -> A2 -> A1, pointing each step
+    }
+    let shift_down = UiEvent::KeyPressed {
+        key: Key::Named(NamedKey::Down),
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        repeat: false,
+    };
+    d.dispatch(shift_down.clone()); // extends the point to A1:A2
+    d.dispatch(shift_down); // extends the point to A1:A3
+    d.type_text(")");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // commits A5 = "=SUM(A1:A3)", moves to A6
+
+    assert!(
+        d.screen_has("6"),
+        "A5 should show 1 + 2 + 3 = 6 once the pointed range commits"
+    );
+
+    ConformanceDriver::press_named(d, NamedKey::Up); // back to A5
+    assert!(
+        d.screen_has("=SUM(A1:A3)"),
+        "the formula bar should show the exact range the arrows pointed at \
+         once A5 is selected again"
+    );
+}
+
+/// An arrow after a plain value (not a point position — `=1` ends in a
+/// digit, no trigger character and no inserted reference before the
+/// caret) still commits and moves the cursor, same as before point mode
+/// existed. Needs a blank `CalcApp::new()` as its fixture.
+pub fn arrow_after_a_value_still_commits<D: ConformanceDriver>(d: &mut D) {
+    d.type_text("=1");
+    d.press_named(NamedKey::Down);
+    assert!(
+        d.screen_has("A2"),
+        "Down after \"=1\" should commit and move the cursor down to A2, \
+         not be intercepted for point mode"
+    );
+
+    d.press_named(NamedKey::Up);
+    assert!(
+        d.screen_has("=1"),
+        "the committed formula should read exactly \"=1\", with no \
+         point-mode reference spliced in"
+    );
+}
