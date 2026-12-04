@@ -9,9 +9,11 @@
 //! painted (see `tests/tui_grid.rs` for the sibling covering plain
 //! navigation).
 
+use quadraui::primitives::cell_grid::CellEditMode;
+use quadraui::testing::ConformanceDriver;
 use quadraui::tui::TuiBackend;
 use quadraui::tui::testing::TuiDriver;
-use quadraui::{AppLogic, Backend, Key, Modifiers, NamedKey, UiEvent, Viewport};
+use quadraui::{AppLogic, Backend, Key, Modifiers, MouseButton, NamedKey, UiEvent, Viewport};
 
 use quadracalc_core::CalcApp;
 
@@ -54,6 +56,25 @@ fn type_str(app: &mut CalcApp, b: &mut TuiBackend, s: &str) {
     for c in s.chars() {
         press_char(app, b, c);
     }
+}
+
+/// The centre of `needle`'s first painted occurrence — a copy of
+/// `tests/conformance/mod.rs`'s own private `locate`, which a separate
+/// test binary like this one can't `use` directly.
+fn locate<D: ConformanceDriver>(d: &D, needle: &str) -> quadraui::Point {
+    let inventory = d.inventory();
+    let run = inventory
+        .text_runs()
+        .iter()
+        .find(|r| r.text.contains(needle))
+        .unwrap_or_else(|| panic!("{needle:?} is not painted"));
+    let chars = run.text.chars().count().max(1) as f32;
+    let before = run.text[..run.text.find(needle).unwrap()].chars().count() as f32;
+    let mid = before + needle.chars().count() as f32 / 2.0;
+    quadraui::Point::new(
+        run.bounds.x + run.bounds.width * mid / chars,
+        run.bounds.y + run.bounds.height / 2.0,
+    )
 }
 
 // ── Edit / commit ────────────────────────────────────────────────────
@@ -255,6 +276,103 @@ fn delete_during_an_in_cell_edit_deletes_a_character_rather_than_clearing_the_ce
         app.cell_input("A1"),
         "ello",
         "Delete mid-edit must never fall through to clearing the whole cell"
+    );
+}
+
+// ── Edit modes: Enter vs. Edit (issue #75) ──────────────────────────
+
+#[test]
+fn f2_mid_edit_toggles_the_mode_and_the_status_bar_follows() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+
+    // A plain keypress with nothing being edited yet starts Enter mode —
+    // the status bar should name it.
+    driver.type_char('x');
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Enter,
+        "typing over a cell should start Enter mode"
+    );
+    assert!(
+        driver.screen().contains("Enter"),
+        "the status bar should show Enter while in Enter mode:\n{}",
+        driver.screen()
+    );
+
+    // F2 bubbles out of `CellGrid::handle` while editing (it never
+    // claims the key mid-edit — see `CellEditMode`'s own module doc in
+    // `quadraui::primitives::cell_grid`), so this app's own F2 toggle is
+    // what actually flips the mode here.
+    driver.press_named(NamedKey::F(2));
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Edit,
+        "F2 mid-edit should toggle Enter to Edit"
+    );
+    assert!(
+        driver.screen().contains("Edit"),
+        "the status bar should follow the toggle to Edit:\n{}",
+        driver.screen()
+    );
+
+    driver.press_named(NamedKey::F(2));
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Enter,
+        "a second F2 mid-edit should toggle back to Enter"
+    );
+    assert!(
+        driver.screen().contains("Enter"),
+        "the status bar should follow the toggle back to Enter:\n{}",
+        driver.screen()
+    );
+}
+
+#[test]
+fn double_click_starts_edit_mode() {
+    let mut driver = TuiDriver::new(CalcApp::with_sample().unwrap(), 80, 20);
+    let position = locate(&driver, "Domains");
+    driver.dispatch(UiEvent::DoubleClick {
+        widget: None,
+        button: MouseButton::Left,
+        position,
+    });
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Edit,
+        "a double-click should start Edit mode, like F2"
+    );
+}
+
+#[test]
+fn esc_resets_the_mode_to_enter() {
+    let mut driver = TuiDriver::new(CalcApp::with_sample().unwrap(), 80, 20);
+    let position = locate(&driver, "Domains");
+    driver.dispatch(UiEvent::DoubleClick {
+        widget: None,
+        button: MouseButton::Left,
+        position,
+    });
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Edit,
+        "double-click should have started Edit mode"
+    );
+
+    driver.press_named(NamedKey::Escape);
+    assert!(
+        driver.app().view().grid.as_ref().unwrap().editing.is_none(),
+        "Escape should cancel the edit"
+    );
+
+    // Re-open with a plain keypress (Enter mode) and confirm the mode
+    // left over from the cancelled Edit-mode edit didn't leak forward.
+    driver.type_char('x');
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Enter,
+        "Escape should have reset the mode to Enter, not left Edit behind \
+         for the next edit"
     );
 }
 

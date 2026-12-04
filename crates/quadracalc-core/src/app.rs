@@ -29,7 +29,7 @@ use gridcraft_engine::{Session, UiRequest};
 use quadraui::control::{CommandError, CommandRegistry, CommandSpec};
 use quadraui::interactive::SubTarget;
 use quadraui::primitive::{LayoutCtx, Primitive, Size, Units};
-use quadraui::primitives::cell_grid::CellEditState;
+use quadraui::primitives::cell_grid::{CellEditMode, CellEditState};
 use quadraui::primitives::context_menu::{ContextMenuEvent, ContextMenuState};
 use quadraui::primitives::text_field::{TextFieldAction, TextFieldState};
 use quadraui::{
@@ -1631,7 +1631,21 @@ impl View {
         } else {
             format!(" {} ", self.selection_stats)
         };
+        // Excel's own "Enter"/"Edit" status-bar word: which keyboard mode
+        // the in-progress edit is running in (see `CellEditMode`'s own
+        // module doc in `quadraui::primitives::cell_grid`) — distinct
+        // from `self.mode`'s own " EDIT " badge, which only says *that*
+        // an edit is active, not which mode it's in. `None` whenever no
+        // edit is active, so this segment disappears with it.
+        let edit_submode = (self.mode == Mode::Edit)
+            .then_some(self.grid.as_ref())
+            .flatten()
+            .map(|grid| match grid.edit_mode {
+                CellEditMode::Edit => " Edit ",
+                _ => " Enter ",
+            });
         let used = self.mode.badge().chars().count()
+            + edit_submode.map_or(0, str::len)
             + self.selection_label.chars().count()
             + 2
             + detail.chars().count()
@@ -1646,29 +1660,39 @@ impl View {
             .find(|h| fits(h));
         let bar = StatusBar {
             id: WidgetId::new("status"),
-            left_segments: vec![
-                StatusBarSegment {
+            left_segments: {
+                let mut left = vec![StatusBarSegment {
                     text: self.mode.badge().into(),
                     fg: Color::rgb(255, 255, 255),
                     bg: badge_bg,
                     bold: true,
                     action_id: None,
-                },
-                StatusBarSegment {
+                }];
+                if let Some(label) = edit_submode {
+                    left.push(StatusBarSegment {
+                        text: label.into(),
+                        fg: Color::rgb(255, 255, 255),
+                        bg: Color::rgb(90, 60, 20),
+                        bold: false,
+                        action_id: None,
+                    });
+                }
+                left.push(StatusBarSegment {
                     text: format!(" {} ", self.selection_label),
                     fg: Color::rgb(255, 255, 255),
                     bg: Color::rgb(20, 45, 80),
                     bold: true,
                     action_id: None,
-                },
-                StatusBarSegment {
+                });
+                left.push(StatusBarSegment {
                     text: detail.clone(),
                     fg: Color::rgb(230, 230, 230),
                     bg: bar_bg,
                     bold: false,
                     action_id: None,
-                },
-            ],
+                });
+                left
+            },
             right_segments: {
                 // Least-important first, most-important (highest
                 // priority to stay visible on a narrow bar) last — see
@@ -2182,6 +2206,10 @@ impl AppLogic for CalcApp {
                 let a1 = self.cursor().a1();
                 let text = self.cell_input(&a1);
                 self.start_editing(text);
+                // A formula-bar click starts the same caret-moves-in-text
+                // mode F2 and a double-click do (see the module doc's
+                // "Edit modes" in `quadraui::primitives::cell_grid`).
+                self.grid.edit_mode = CellEditMode::Edit;
             }
             self.formula_focused = true;
             // The press itself places the caret (and starts a drag-select)
@@ -2303,6 +2331,9 @@ impl AppLogic for CalcApp {
                     self.grid.selection_anchor = None;
                     let text = self.cell_input(&Address::new(row as u32, col as u32).a1());
                     self.start_editing(text);
+                    // Like F2 and a formula-bar click — see the comment
+                    // on that site.
+                    self.grid.edit_mode = CellEditMode::Edit;
                 }
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -2492,6 +2523,25 @@ impl AppLogic for CalcApp {
         // the newly revealed rows/columns blank until the next cursor
         // move. Refresh explicitly instead.
         if let UiEvent::WindowResized { .. } = &event {
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        // F2 pressed while an edit is already active toggles its
+        // keyboard mode instead of starting a new one — `CellGrid::handle`
+        // never claims F2 mid-edit (it answers `Handled::Ignored` so it
+        // bubbles here, see `CellEditMode`'s own module doc), precisely
+        // so the host gets to make this call.
+        if self.grid.editing.is_some()
+            && let UiEvent::KeyPressed { key, .. } = &event
+            && matches!(key, Key::Named(NamedKey::F(2)))
+        {
+            self.grid.edit_mode = match self.grid.edit_mode {
+                CellEditMode::Edit => CellEditMode::Enter,
+                // `CellEditMode` is `#[non_exhaustive]`, so a mode this
+                // app doesn't know about yet (and `CellEditMode::Enter`
+                // itself) both toggle to `Edit`.
+                _ => CellEditMode::Edit,
+            };
             self.refresh(backend);
             return Reaction::Redraw;
         }
@@ -2759,14 +2809,25 @@ impl CalcApp {
                 let a1 = Address::new(row as u32, col as u32).a1();
                 let text = self.cell_input(&a1);
                 self.start_editing(text);
+                // Like a double-click or a formula-bar click — see the
+                // comment on those sites.
+                self.grid.edit_mode = CellEditMode::Edit;
                 Reaction::Redraw
             }
-            // A fresh edit started (a plain keypress with none active
-            // yet), or the in-progress one's text buffer changed
-            // (insert/delete/select) — either way `edit` is what
-            // `CellGrid::editing` becomes next frame.
-            CellGridEvent::CellEditStarted { edit, .. }
-            | CellGridEvent::CellEditChanged { edit, .. } => {
+            // A fresh edit started — a plain keypress with none active
+            // yet (`CellGrid::begin_typing`). Typing over a cell is
+            // always Enter mode, so the arrow keys still commit and
+            // move, matching a plain spreadsheet.
+            CellGridEvent::CellEditStarted { edit, .. } => {
+                self.grid.editing = Some(edit);
+                self.grid.edit_mode = CellEditMode::Enter;
+                Reaction::Redraw
+            }
+            // The in-progress edit's text buffer changed
+            // (insert/delete/select) — `edit` is what `CellGrid::editing`
+            // becomes next frame. Leaves `edit_mode` as whichever site
+            // that started this edit already picked.
+            CellGridEvent::CellEditChanged { edit, .. } => {
                 self.grid.editing = Some(edit);
                 Reaction::Redraw
             }
@@ -2784,11 +2845,16 @@ impl CalcApp {
                 match self.set_cell(&a1, &text) {
                     Ok(()) => {
                         self.grid.editing = None;
+                        self.grid.edit_mode = CellEditMode::Enter;
                         self.formula_focused = false;
                         self.formula_state = TextFieldState::default();
                     }
                     Err(e) => {
                         self.error = Some(e.to_string());
+                        // Reopens the same edit rather than ending it, so
+                        // `edit_mode` is left exactly as it was — the one
+                        // exception to "every edit end resets the mode to
+                        // Enter" below, since this isn't one.
                         self.grid.editing = Some(CellEditState {
                             cursor: text.len(),
                             text,
@@ -2807,6 +2873,7 @@ impl CalcApp {
             // caret any more.
             CellGridEvent::CellEditCancelled { .. } => {
                 self.grid.editing = None;
+                self.grid.edit_mode = CellEditMode::Enter;
                 self.formula_focused = false;
                 self.formula_state = TextFieldState::default();
                 Reaction::Redraw

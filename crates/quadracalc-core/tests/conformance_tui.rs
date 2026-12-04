@@ -254,6 +254,18 @@ fn tui_set_column_width_from_palette() {
     scenarios::set_column_width_from_palette(&mut driver);
 }
 
+#[test]
+fn tui_f2_left_arrow_moves_caret_not_cell() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::f2_left_arrow_moves_caret_not_cell(&mut driver);
+}
+
+#[test]
+fn tui_typing_then_arrow_still_commits_and_moves() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::typing_then_arrow_still_commits_and_moves(&mut driver);
+}
+
 /// TUI-only: GTK's native file dialog can't be driven
 /// headless (no `gtk::init`, no display — see `quadraui::gtk::testing`'s
 /// own module doc), so this exercises `CalcApp::save_as_with_dialog`

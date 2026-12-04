@@ -254,3 +254,15 @@ fn mac_set_column_width_from_palette() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::set_column_width_from_palette(&mut driver);
 }
+
+#[test]
+fn mac_f2_left_arrow_moves_caret_not_cell() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::f2_left_arrow_moves_caret_not_cell(&mut driver);
+}
+
+#[test]
+fn mac_typing_then_arrow_still_commits_and_moves() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::typing_then_arrow_still_commits_and_moves(&mut driver);
+}

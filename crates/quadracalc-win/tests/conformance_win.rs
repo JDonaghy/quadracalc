@@ -248,6 +248,18 @@ fn win_set_column_width_from_palette() {
     scenarios::set_column_width_from_palette(&mut driver);
 }
 
+#[test]
+fn win_f2_left_arrow_moves_caret_not_cell() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::f2_left_arrow_moves_caret_not_cell(&mut driver);
+}
+
+#[test]
+fn win_typing_then_arrow_still_commits_and_moves() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::typing_then_arrow_still_commits_and_moves(&mut driver);
+}
+
 /// Ignored: `WinDriver::scroll_at` sends `lines × line_height` as the wheel
 /// delta, but the real backend reports plain notches, so one
 /// `scroll_at` line arrives here as many notches. A quadraui testing gap,
