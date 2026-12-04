@@ -1241,3 +1241,49 @@ pub fn set_column_width_from_palette<D: ConformanceDriver + DriverInput>(d: &mut
         "widening the column to 30 characters should show the whole value"
     );
 }
+
+/// F2 starts Edit mode: Left/Right move the caret inside the text
+/// instead of committing and moving the cursor off the cell, unlike a
+/// plain typed-over edit (issue #75). Needs a blank `CalcApp::new()` as
+/// its fixture.
+pub fn f2_left_arrow_moves_caret_not_cell<D: ConformanceDriver>(d: &mut D) {
+    d.type_text("abcd");
+    d.press_named(NamedKey::Enter); // commits A1 = "abcd", moves to A2
+    d.press_named(NamedKey::Up); // back to A1
+
+    d.press_named(NamedKey::F(2));
+    d.press_named(NamedKey::Left);
+    d.press_named(NamedKey::Left);
+    d.type_text("X");
+    d.press_named(NamedKey::Enter);
+
+    assert!(
+        d.screen_has("abXcd"),
+        "F2's Edit mode should move the caret two characters in from the \
+         end with Left, Left, rather than committing on the first Left \
+         and leaving the cell unchanged"
+    );
+}
+
+/// Typing a plain character starts Enter mode, where the arrow keys
+/// commit and move — unchanged by the new Edit mode, and the status
+/// bar's "Enter"/"Edit" indicator disappears once the edit commits.
+/// Needs a blank `CalcApp::new()` as its fixture.
+pub fn typing_then_arrow_still_commits_and_moves<D: ConformanceDriver>(d: &mut D) {
+    d.type_text("5");
+    assert!(
+        d.screen_has("Enter"),
+        "typing over a cell should show Enter mode in the status bar"
+    );
+
+    d.press_named(NamedKey::Right);
+    assert!(d.screen_has("5"), "A1 should keep its committed value");
+    assert!(
+        d.screen_has("B1"),
+        "Right should have committed and moved the cursor on to B1"
+    );
+    assert!(
+        !d.screen_has("Enter") && !d.screen_has("Edit"),
+        "the status bar's Enter/Edit indicator should disappear once the edit commits"
+    );
+}
