@@ -21,6 +21,7 @@
 //! encountered — catalog order, same as both menu groupers preserve.
 
 use gridcraft_engine::Session;
+use quadraui::Icon;
 
 use crate::palette::{self, Entry};
 
@@ -70,6 +71,44 @@ pub fn ribbon_tabs(session: &Session) -> Vec<RibbonTabView> {
         }
     }
     tabs
+}
+
+/// A ribbon button's icon for a `CATALOG` id, or `None` for every id this
+/// first pass hasn't curated an icon for yet — a ribbon widget falls back
+/// to a text-only button in that case, the same way Excel's own ribbon
+/// never leaves a button glyph-less by drawing an empty box.
+///
+/// Deliberately a bare `&'static str` glyph rather than [`Icon::codicon`]:
+/// that constructor only resolves names in quadraui's own curated codicon
+/// subset (`quadraui::codicon_names`), which has no entry for `bold`,
+/// `italic`, `underline`, `filter`, `sort_up`/`sort_down`, `paste` or
+/// `paintbrush` — see
+/// <https://github.com/JDonaghy/quadraui/issues/3255>. Each glyph below is
+/// instead the exact Private-Use-Area codepoint the wider Nerd Font glyph
+/// union (which bundles Font Awesome, Material Design Icons and Codicon
+/// into one patched font, not just quadraui's own bundled subset) already
+/// maps to that icon — verified against an installed Nerd Font's own
+/// `cmap`/`post` tables rather than guessed, the same way this crate's own
+/// icon choice stays out of `gridcraft_engine` (UI-agnostic) and out of
+/// quadraui (no app-specific vocabulary) by living here instead.
+///
+/// `formulas.autoSum` has no dedicated Nerd Font glyph worth hunting for,
+/// so it uses the plain Unicode `Σ` character as its own "glyph" —
+/// rendered identically whether or not nerd fonts are enabled.
+pub fn icon_for(id: &str) -> Option<Icon> {
+    let (glyph, fallback) = match id {
+        "home.bold" => ("\u{f032}", "Bold"),
+        "home.italic" => ("\u{f033}", "Italic"),
+        "home.underline" => ("\u{f0cd}", "Underline"),
+        "data.filter" => ("\u{f0b0}", "Filter"),
+        "data.sortAscending" => ("\u{f0de}", "Sort A to Z"),
+        "data.sortDescending" => ("\u{f0dd}", "Sort Z to A"),
+        "edit.paste" => ("\u{f0ea}", "Paste"),
+        "edit.formatPainter" => ("\u{f1fc}", "Format Painter"),
+        "formulas.autoSum" => ("\u{3a3}", "AutoSum"),
+        _ => return None,
+    };
+    Some(Icon::new(glyph, fallback))
 }
 
 #[cfg(test)]
@@ -161,5 +200,61 @@ mod tests {
         }
         let got: Vec<&str> = home.groups.iter().map(|g| g.group).collect();
         assert_eq!(got, seen);
+    }
+
+    /// Every [`icon_for`] mapping is a real `CATALOG` id — a typo here
+    /// would silently map an icon to a button that doesn't exist.
+    #[test]
+    fn every_mapped_id_is_a_real_catalog_id() {
+        let catalog_ids: Vec<&str> = CATALOG.iter().map(|&(id, _, _, _)| id).collect();
+        for id in [
+            "home.bold",
+            "home.italic",
+            "home.underline",
+            "data.filter",
+            "data.sortAscending",
+            "data.sortDescending",
+            "edit.paste",
+            "edit.formatPainter",
+            "formulas.autoSum",
+        ] {
+            assert!(catalog_ids.contains(&id), "{id} is not in CATALOG");
+            assert!(icon_for(id).is_some(), "icon_for({id}) should map to an icon");
+        }
+    }
+
+    /// Every mapped icon carries a non-empty glyph and a non-empty,
+    /// human-readable `fallback` — never an empty box when nerd fonts are
+    /// off (the TUI default).
+    #[test]
+    fn every_mapped_icon_has_a_real_fallback_label() {
+        for id in [
+            "home.bold",
+            "home.italic",
+            "home.underline",
+            "data.filter",
+            "data.sortAscending",
+            "data.sortDescending",
+            "edit.paste",
+            "edit.formatPainter",
+            "formulas.autoSum",
+        ] {
+            let icon = icon_for(id).unwrap();
+            assert!(!icon.glyph.is_empty(), "{id}'s glyph is empty");
+            assert!(!icon.fallback.is_empty(), "{id}'s fallback is empty");
+            assert!(
+                icon.fallback.is_ascii(),
+                "{id}'s fallback {:?} should be a plain text label",
+                icon.fallback
+            );
+        }
+    }
+
+    /// An id this first pass hasn't curated an icon for falls back to
+    /// `None`, not a panic or a placeholder glyph — `insert.equation` is
+    /// in `CATALOG` but outside the issue's own coverage list.
+    #[test]
+    fn an_uncurated_id_has_no_icon() {
+        assert_eq!(icon_for("insert.equation"), None);
     }
 }
