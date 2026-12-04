@@ -22,6 +22,7 @@ pub mod palette;
 mod param_prompt;
 mod point_mode;
 mod quit_dialog;
+pub mod ribbon;
 mod sheet_view;
 mod sheets;
 mod sidebar;
