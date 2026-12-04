@@ -279,7 +279,7 @@ fn delete_during_an_in_cell_edit_deletes_a_character_rather_than_clearing_the_ce
     );
 }
 
-// ── Edit modes: Enter vs. Edit (issue #75) ──────────────────────────
+// ── Edit modes: Enter vs. Edit ───────────────────────────────────────
 
 #[test]
 fn f2_mid_edit_toggles_the_mode_and_the_status_bar_follows() {
@@ -293,8 +293,14 @@ fn f2_mid_edit_toggles_the_mode_and_the_status_bar_follows() {
         CellEditMode::Enter,
         "typing over a cell should start Enter mode"
     );
-    assert!(
-        driver.screen().contains("Enter"),
+    // Two occurrences of "Enter", not just a substring check: the
+    // Edit-mode hint on the same row always reads "Enter commit · Esc
+    // cancel …" on its own, so `screen().contains("Enter")` would pass
+    // even with the status-bar mode segment itself missing. The segment
+    // adds a second, independent "Enter".
+    assert_eq!(
+        driver.inventory().count("Enter"),
+        2,
         "the status bar should show Enter while in Enter mode:\n{}",
         driver.screen()
     );
@@ -321,8 +327,9 @@ fn f2_mid_edit_toggles_the_mode_and_the_status_bar_follows() {
         CellEditMode::Enter,
         "a second F2 mid-edit should toggle back to Enter"
     );
-    assert!(
-        driver.screen().contains("Enter"),
+    assert_eq!(
+        driver.inventory().count("Enter"),
+        2,
         "the status bar should follow the toggle back to Enter:\n{}",
         driver.screen()
     );
@@ -341,6 +348,74 @@ fn double_click_starts_edit_mode() {
         driver.app().view().grid.as_ref().unwrap().edit_mode,
         CellEditMode::Edit,
         "a double-click should start Edit mode, like F2"
+    );
+}
+
+#[test]
+fn formula_bar_click_starts_edit_mode() {
+    let mut driver = TuiDriver::new(CalcApp::with_sample().unwrap(), 80, 20);
+    // A1 holds "Item" and is the cursor's starting cell, so the formula
+    // bar mirrors it there — painted above the grid, so `click_text`
+    // lands on the bar's own occurrence rather than the cell's.
+    driver.click_text("Item");
+    assert_eq!(
+        driver.app().view().grid.as_ref().unwrap().edit_mode,
+        CellEditMode::Edit,
+        "a formula-bar click should start Edit mode, like F2 and a double-click"
+    );
+}
+
+// ── Point mode: a paste must not leave a stale splice range ──────────
+
+/// A paste mid-session replaces the whole edit buffer, so the session's
+/// own `inserted` byte range can land out of bounds for the new,
+/// shorter text. The next arrow must not reuse that range — it would
+/// either panic (`String::replace_range` on an out-of-bounds range) or
+/// splice into the wrong place. Ending the session on `ClipboardPaste`
+/// (`CalcApp::handle`'s own `ClipboardPaste` arm) means the next arrow
+/// starts a fresh session at the caret instead.
+#[test]
+fn clipboard_paste_mid_session_ends_it_rather_than_reusing_a_stale_range() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    driver.press_named(NamedKey::Down); // A1 -> A2
+    driver.press_named(NamedKey::Down); // A2 -> A3
+    driver.press_named(NamedKey::Down); // A3 -> A4
+    driver.press_named(NamedKey::Down); // A4 -> A5
+
+    driver.type_text("=SUM(");
+    driver.press_named(NamedKey::Up); // "=SUM(A4", pointing at A4, inserted = (5, 7)
+
+    // Drag-select the whole formula bar (not a keypress like Ctrl+A,
+    // which `handle`'s own "any other key ends the session" arm already
+    // covers) and paste over it with something much shorter — the
+    // session's `inserted` range (5..7) is now out of bounds for the
+    // 2-byte result.
+    let bounds = driver
+        .find_bounds("=SUM(A4")
+        .expect("the formula bar should mirror the in-progress edit");
+    let y = bounds.y + 0.5;
+    driver.drag(bounds.x, y, bounds.x + bounds.width, y);
+    driver.dispatch(UiEvent::ClipboardPaste("=(".to_string()));
+
+    // The stale session is gone, so this arrow starts a fresh one at
+    // the caret instead of splicing into the paste's now out-of-bounds
+    // range.
+    driver.press_named(NamedKey::Up);
+
+    assert_eq!(
+        driver
+            .app()
+            .view()
+            .grid
+            .as_ref()
+            .unwrap()
+            .editing
+            .as_ref()
+            .unwrap()
+            .text,
+        "=(A4",
+        "the arrow after the paste should point from the caret, not splice \
+         into the stale byte range the paste invalidated"
     );
 }
 
