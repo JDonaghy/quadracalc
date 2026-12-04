@@ -55,6 +55,7 @@ use crate::function_picker::{self, FunctionPicker, Outcome as FunctionPickerOutc
 use crate::menu;
 use crate::palette::{CommandPalette, Outcome as PaletteOutcome};
 use crate::param_prompt::{self, ParamPrompt, PromptOutcome};
+use crate::point_mode::{self, PointSession};
 use crate::quit_dialog::{QuitDialog, QuitOutcome};
 use crate::sheet_view::SheetView;
 use crate::sheets;
@@ -67,6 +68,15 @@ use crate::ui_requests;
 const ROW_COUNT: usize = 10_000;
 /// Columns in the demo sheet, likewise wider than any viewport.
 const COL_COUNT: usize = 50;
+
+/// The background tint `CalcApp::refresh` paints over whichever cell(s)
+/// a live keyboard point-mode session (`CalcApp::point_mode_bounds`)
+/// currently points at, and `View::status_surface`'s own "Point" status
+/// bar segment reuses for its background — a plain `CellStyle::bg`
+/// override, since `quadraui::CellGrid` has no outline/marquee
+/// primitive of its own to paint a range border with yet (future
+/// quadraui work).
+const POINT_TINT: Color = Color::rgb(40, 70, 110);
 
 pub struct CalcApp {
     session: Session,
@@ -214,6 +224,11 @@ pub struct CalcApp {
     /// than ending the whole process the way a lone confirmation with no
     /// such context (`Self::open_quit_dialog`) still does.
     pending_close_reissue: Option<(String, Value)>,
+    /// A live keyboard point-mode session (issue #76) — `Some` from the
+    /// first arrow/Shift+arrow/PageUp/PageDown that `point_mode::
+    /// is_point_position` claims until a non-arrow key ends it. See
+    /// `crate::point_mode`'s own module doc; this app only routes.
+    point_mode: Option<point_mode::PointSession>,
 }
 
 /// What finishes once every pending `CalcApp::quit_dialog`/
@@ -283,6 +298,11 @@ pub struct View {
     /// doc for why this is a quadraui [`Chart`] already resolved to
     /// plain numbers, not the engine's own `Chart` model.
     pub charts: Vec<Chart>,
+    /// Whether a keyboard point-mode session (`crate::point_mode`) is
+    /// live this frame — the status bar's "Point" word, shown alongside
+    /// (not instead of) its own Enter/Edit indicator, since point mode
+    /// only ever runs on top of `CellEditMode::Enter`.
+    pub pointing: bool,
 }
 
 /// What the keyboard is driving, as the status bar names it.
@@ -374,6 +394,7 @@ impl CalcApp {
             quit_current_doc: None,
             quit_then: QuitThen::Quit,
             pending_close_reissue: None,
+            point_mode: None,
         }
     }
 
@@ -813,6 +834,20 @@ impl CalcApp {
     /// `crate::cell_style`), read off the same `cell.get` call
     /// `cell_text` would otherwise make a second time, so a visible
     /// cell's style costs nothing extra over its text.
+    /// The inclusive `(top, left, bottom, right)` cell bounds a live
+    /// `self.point_mode` session points at right now — the single
+    /// pointed cell, or the whole range once `Shift` has extended it.
+    /// `None` with no session running, so `refresh`'s own cell loop
+    /// tints nothing.
+    fn point_mode_bounds(&self) -> Option<(usize, usize, usize, usize)> {
+        let session = self.point_mode?;
+        let (pr, pc) = session.pointed();
+        Some(match session.range_from() {
+            Some((fr, fc)) => (pr.min(fr), pc.min(fc), pr.max(fr), pc.max(fc)),
+            None => (pr, pc, pr, pc),
+        })
+    }
+
     fn grid_cell(&mut self, a1: &str) -> Cell {
         let Ok(cell) = self.session.execute("cell.get", json!({ "cell": a1 })) else {
             return Cell::plain(String::new());
@@ -1313,6 +1348,7 @@ impl CalcApp {
                 .map(|r| (r.index, format!("{} ", r.index + 1)))
                 .collect();
         }
+        let point_bounds = self.point_mode_bounds();
         let cells: Vec<Vec<Cell>> = layout
             .rows
             .iter()
@@ -1320,7 +1356,17 @@ impl CalcApp {
                 layout
                     .cols
                     .iter()
-                    .map(|c| self.grid_cell(&Address::new(r.index as u32, c.index as u32).a1()))
+                    .map(|c| {
+                        let mut cell =
+                            self.grid_cell(&Address::new(r.index as u32, c.index as u32).a1());
+                        if let Some((top, left, bottom, right)) = point_bounds
+                            && (top..=bottom).contains(&r.index)
+                            && (left..=right).contains(&c.index)
+                        {
+                            cell.style.bg = Some(POINT_TINT);
+                        }
+                        cell
+                    })
                     .collect()
             })
             .collect();
@@ -1422,6 +1468,7 @@ impl CalcApp {
             error: self.error.clone(),
             mode: self.mode(),
             tui_shaped: Self::is_tui_shaped(backend),
+            pointing: self.point_mode.is_some(),
         };
 
         if let Ok(doc) = self.session.doc() {
@@ -1644,8 +1691,13 @@ impl View {
                 CellEditMode::Edit => " Edit ",
                 _ => " Enter ",
             });
+        // "Point" (issue #76) shows alongside the Enter/Edit word above,
+        // never instead of it — point mode only ever runs on top of
+        // `CellEditMode::Enter`.
+        let point_label = self.pointing.then_some(" Point ");
         let used = self.mode.badge().chars().count()
             + edit_submode.map_or(0, str::len)
+            + point_label.map_or(0, str::len)
             + self.selection_label.chars().count()
             + 2
             + detail.chars().count()
@@ -1673,6 +1725,15 @@ impl View {
                         text: label.into(),
                         fg: Color::rgb(255, 255, 255),
                         bg: Color::rgb(90, 60, 20),
+                        bold: false,
+                        action_id: None,
+                    });
+                }
+                if let Some(label) = point_label {
+                    left.push(StatusBarSegment {
+                        text: label.into(),
+                        fg: Color::rgb(255, 255, 255),
+                        bg: POINT_TINT,
                         bold: false,
                         action_id: None,
                     });
@@ -2542,8 +2603,75 @@ impl AppLogic for CalcApp {
                 // itself) both toggle to `Edit`.
                 _ => CellEditMode::Edit,
             };
+            // Edit mode never points (`point_mode`'s own module doc), so
+            // a session live when F2 switches into it has nothing left
+            // to continue; switching back out of Edit couldn't have one
+            // running either. Either way, end it rather than let a stale
+            // session outlive the mode that started it.
+            self.point_mode = None;
             self.refresh(backend);
             return Reaction::Redraw;
+        }
+        // Point mode (issue #76): while editing in `CellEditMode::Enter`
+        // with the caret in a point position (`point_mode::
+        // is_point_position`'s own doc spells out the rule), an arrow,
+        // Shift+arrow, PageUp or PageDown builds or extends an A1
+        // reference into the edit text instead of being handed to
+        // `CellGrid::handle` — which would otherwise commit the edit and
+        // move the grid cursor, same as any other `CellEditMode::Enter`
+        // arrow. Any other key while a session is live ends it (but
+        // leaves the text it already inserted alone) without otherwise
+        // changing how that key is handled below.
+        if let Some(edit) = self.grid.editing.clone()
+            && self.grid.edit_mode == CellEditMode::Enter
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+        {
+            let page_rows = self
+                .grid
+                .cells
+                .len()
+                .saturating_sub(self.grid.frozen_rows)
+                .max(1) as isize;
+            let delta = match key {
+                Key::Named(NamedKey::Up) => Some((-1, 0)),
+                Key::Named(NamedKey::Down) => Some((1, 0)),
+                Key::Named(NamedKey::Left) => Some((0, -1)),
+                Key::Named(NamedKey::Right) => Some((0, 1)),
+                Key::Named(NamedKey::PageUp) => Some((-page_rows, 0)),
+                Key::Named(NamedKey::PageDown) => Some((page_rows, 0)),
+                _ => None,
+            };
+            match delta {
+                Some(delta) => {
+                    let inserted_end = self.point_mode.map(|p| p.inserted_end());
+                    if point_mode::is_point_position(&edit.text, edit.cursor, true, inserted_end) {
+                        let anchor = self.grid.cursor;
+                        let bounds = (self.grid.row_count, self.grid.col_count);
+                        let (session, splice_at, text) = PointSession::advance(
+                            self.point_mode,
+                            anchor,
+                            delta,
+                            modifiers.shift,
+                            bounds,
+                            edit.cursor,
+                        );
+                        let mut new_text = edit.text.clone();
+                        new_text.replace_range(splice_at.0..splice_at.1, &text);
+                        let cursor = session.inserted_end();
+                        self.grid.editing = Some(CellEditState {
+                            text: new_text,
+                            cursor,
+                            selection_anchor: None,
+                            placeholder: edit.placeholder,
+                        });
+                        self.point_mode = Some(session);
+                        self.refresh(backend);
+                        return Reaction::Redraw;
+                    }
+                }
+                None if self.point_mode.is_some() => self.point_mode = None,
+                None => {}
+            }
         }
         // Ctrl+V (Cmd on macOS): quadraui's runtime intercepts the native
         // paste keypress before it ever reaches `handle` as a `KeyPressed`
@@ -2821,6 +2949,7 @@ impl CalcApp {
             CellGridEvent::CellEditStarted { edit, .. } => {
                 self.grid.editing = Some(edit);
                 self.grid.edit_mode = CellEditMode::Enter;
+                self.point_mode = None;
                 Reaction::Redraw
             }
             // The in-progress edit's text buffer changed
@@ -2846,6 +2975,7 @@ impl CalcApp {
                     Ok(()) => {
                         self.grid.editing = None;
                         self.grid.edit_mode = CellEditMode::Enter;
+                        self.point_mode = None;
                         self.formula_focused = false;
                         self.formula_state = TextFieldState::default();
                     }
@@ -2874,6 +3004,7 @@ impl CalcApp {
             CellGridEvent::CellEditCancelled { .. } => {
                 self.grid.editing = None;
                 self.grid.edit_mode = CellEditMode::Enter;
+                self.point_mode = None;
                 self.formula_focused = false;
                 self.formula_state = TextFieldState::default();
                 Reaction::Redraw

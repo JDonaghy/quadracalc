@@ -266,3 +266,15 @@ fn mac_typing_then_arrow_still_commits_and_moves() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::typing_then_arrow_still_commits_and_moves(&mut driver);
 }
+
+#[test]
+fn mac_arrow_pointing_builds_sum_range() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::arrow_pointing_builds_sum_range(&mut driver);
+}
+
+#[test]
+fn mac_arrow_after_a_value_still_commits() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::arrow_after_a_value_still_commits(&mut driver);
+}
