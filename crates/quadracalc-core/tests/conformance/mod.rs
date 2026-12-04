@@ -1244,7 +1244,7 @@ pub fn set_column_width_from_palette<D: ConformanceDriver + DriverInput>(d: &mut
 
 /// F2 starts Edit mode: Left/Right move the caret inside the text
 /// instead of committing and moving the cursor off the cell, unlike a
-/// plain typed-over edit (issue #75). Needs a blank `CalcApp::new()` as
+/// plain typed-over edit. Needs a blank `CalcApp::new()` as
 /// its fixture.
 pub fn f2_left_arrow_moves_caret_not_cell<D: ConformanceDriver>(d: &mut D) {
     d.type_text("abcd");
@@ -1271,9 +1271,16 @@ pub fn f2_left_arrow_moves_caret_not_cell<D: ConformanceDriver>(d: &mut D) {
 /// Needs a blank `CalcApp::new()` as its fixture.
 pub fn typing_then_arrow_still_commits_and_moves<D: ConformanceDriver>(d: &mut D) {
     d.type_text("5");
-    assert!(
-        d.screen_has("Enter"),
-        "typing over a cell should show Enter mode in the status bar"
+    // Two occurrences of "Enter", not just `screen_has`'s one-or-more:
+    // the Edit-mode hint line always reads "Enter commit · Esc cancel
+    // …" on its own, so a plain substring check would pass even with
+    // the status-bar mode segment itself missing. The segment adds a
+    // second, independent "Enter".
+    assert_eq!(
+        d.inventory().count("Enter"),
+        2,
+        "typing over a cell should show Enter mode in the status bar, \
+         alongside the hint line's own \"Enter commit\""
     );
 
     d.press_named(NamedKey::Right);
@@ -1288,7 +1295,7 @@ pub fn typing_then_arrow_still_commits_and_moves<D: ConformanceDriver>(d: &mut D
     );
 }
 
-/// Keyboard point mode (issue #76): with A1:A3 holding 1, 2 and 3, typing
+/// Keyboard point mode: with A1:A3 holding 1, 2 and 3, typing
 /// `=SUM(` into A5 and pointing with the arrow keys builds the range
 /// reference straight into the formula. Needs a blank `CalcApp::new()`
 /// as its fixture.

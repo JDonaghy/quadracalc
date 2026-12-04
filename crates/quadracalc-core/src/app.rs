@@ -224,7 +224,7 @@ pub struct CalcApp {
     /// than ending the whole process the way a lone confirmation with no
     /// such context (`Self::open_quit_dialog`) still does.
     pending_close_reissue: Option<(String, Value)>,
-    /// A live keyboard point-mode session (issue #76) — `Some` from the
+    /// A live keyboard point-mode session — `Some` from the
     /// first arrow/Shift+arrow/PageUp/PageDown that `point_mode::
     /// is_point_position` claims until a non-arrow key ends it. See
     /// `crate::point_mode`'s own module doc; this app only routes.
@@ -829,11 +829,6 @@ impl CalcApp {
         Self::checkbox_glyph(&cell, text).unwrap_or_else(|| text.to_string())
     }
 
-    /// This cell's grid presentation: [`Self::cell_text`]'s display text
-    /// plus whatever of its style [`quadraui::CellGrid`] can paint (see
-    /// `crate::cell_style`), read off the same `cell.get` call
-    /// `cell_text` would otherwise make a second time, so a visible
-    /// cell's style costs nothing extra over its text.
     /// The inclusive `(top, left, bottom, right)` cell bounds a live
     /// `self.point_mode` session points at right now — the single
     /// pointed cell, or the whole range once `Shift` has extended it.
@@ -848,6 +843,11 @@ impl CalcApp {
         })
     }
 
+    /// This cell's grid presentation: [`Self::cell_text`]'s display text
+    /// plus whatever of its style [`quadraui::CellGrid`] can paint (see
+    /// `crate::cell_style`), read off the same `cell.get` call
+    /// `cell_text` would otherwise make a second time, so a visible
+    /// cell's style costs nothing extra over its text.
     fn grid_cell(&mut self, a1: &str) -> Cell {
         let Ok(cell) = self.session.execute("cell.get", json!({ "cell": a1 })) else {
             return Cell::plain(String::new());
@@ -1691,7 +1691,7 @@ impl View {
                 CellEditMode::Edit => " Edit ",
                 _ => " Enter ",
             });
-        // "Point" (issue #76) shows alongside the Enter/Edit word above,
+        // "Point" shows alongside the Enter/Edit word above,
         // never instead of it — point mode only ever runs on top of
         // `CellEditMode::Enter`.
         let point_label = self.pointing.then_some(" Point ");
@@ -2612,7 +2612,7 @@ impl AppLogic for CalcApp {
             self.refresh(backend);
             return Reaction::Redraw;
         }
-        // Point mode (issue #76): while editing in `CellEditMode::Enter`
+        // Point mode: while editing in `CellEditMode::Enter`
         // with the caret in a point position (`point_mode::
         // is_point_position`'s own doc spells out the rule), an arrow,
         // Shift+arrow, PageUp or PageDown builds or extends an A1
@@ -2686,6 +2686,12 @@ impl AppLogic for CalcApp {
         // resolves for an identical selection.
         if let UiEvent::ClipboardPaste(text) = &event {
             if self.grid.editing.is_some() {
+                // A paste can insert or replace text anywhere in the
+                // buffer, not just at a live session's own `inserted`
+                // range, so that range may no longer even be in bounds.
+                // End the session rather than let the next arrow splice
+                // at a byte range this paste just invalidated.
+                self.point_mode = None;
                 self.apply_edit_op(EditOp::InsertText(text.clone()));
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -3500,6 +3506,12 @@ impl CalcApp {
         let Some(edit) = self.grid.editing.clone() else {
             return;
         };
+        // A press, drag or select in the formula bar moves the caret (or
+        // the selection) independently of any live point-mode session's
+        // own arrows, so the session's `inserted` byte range no longer
+        // tracks where the caret actually is. End it rather than let the
+        // next arrow splice at a stale range.
+        self.point_mode = None;
         let rect =
             Self::split_formula_band(Self::bands(backend).formula, Self::name_box_width(backend)).1;
         let local = |p: Point| Point::new(p.x - rect.x, p.y - rect.y);
