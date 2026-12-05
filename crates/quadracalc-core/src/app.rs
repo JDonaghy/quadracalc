@@ -39,7 +39,8 @@ use quadraui::{
     FindReplaceEvent, FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit,
     Modifiers, MouseButton, NamedKey, Point, PointerKind, PointerShape, Reaction, Rect,
     RoutedEvent, ScreenLayout, SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface,
-    TabBar, TabBarHit, TextField, ToolbarHit, UiEvent, WidgetId, resolve_bar_height,
+    TabBar, TabBarHit, TextField, ToolbarHit, ToolbarHoverTracker, UiEvent, WidgetId,
+    resolve_bar_height,
 };
 use serde_json::{Value, json};
 
@@ -205,6 +206,16 @@ pub struct CalcApp {
     /// picked yet), so every other reader can assume it already agrees
     /// with what's on screen.
     ribbon_active_tab: Option<&'static str>,
+    /// Which ribbon button, if any, a plain (no mouse button held)
+    /// `MouseMoved` last landed on — tracked by `handle`'s own ribbon
+    /// hover arm using quadraui's `compose::ToolbarHoverTracker` rather
+    /// than a hand-rolled `Option<WidgetId>` + equality check. Hover is
+    /// enhancement-only here: nothing in `handle`'s own ribbon click
+    /// routing reads this field, so a terminal that never reports bare
+    /// pointer motion (`JDonaghy/quadraui#3254`) loses nothing but the
+    /// highlight — see issue #98 for the keyboard-only fallback this
+    /// deliberately doesn't gate on.
+    ribbon_hover: ToolbarHoverTracker,
     /// The find/replace panel while it's open — see `crate::find`.
     find: Option<FindBar>,
     /// The open find panel's matches on the active sheet, in reading
@@ -427,6 +438,7 @@ impl CalcApp {
             nerd_font_glyphs: false,
             ribbon_visible: None,
             ribbon_active_tab: None,
+            ribbon_hover: ToolbarHoverTracker::new(),
             find: None,
             find_hits: Vec::new(),
             context_menu: None,
@@ -2430,6 +2442,11 @@ impl AppLogic for CalcApp {
                     && let Some(tab) = self.view.ribbon_tabs.get(i)
                 {
                     self.ribbon_active_tab = Some(tab.tab);
+                    // The hovered id belonged to the tab's own `Toolbar`
+                    // that just got swapped out; stale hover on the
+                    // newly active one would highlight a button the
+                    // pointer was never actually over.
+                    self.ribbon_hover.clear();
                 }
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -2452,6 +2469,50 @@ impl AppLogic for CalcApp {
                     return self.run_command_id(&id, backend);
                 }
                 self.refresh(backend);
+                return Reaction::Redraw;
+            }
+        }
+        // A plain `MouseMoved` — no mouse button held, so neither a grid
+        // drag (gated on `buttons.left` at `Self::dispatch_to_grid`'s own
+        // match arm) nor the formula bar's own drag (gated on
+        // `self.formula_state.dragging`) ever claims it first — over the
+        // ribbon's active `Toolbar` updates `self.ribbon_hover`:
+        // quadraui's own `compose::ToolbarHoverTracker`, reused here
+        // rather than a hand-rolled `Option<WidgetId>` + equality check.
+        // Same guards as the click handling just above (outside an
+        // active edit, formula focus and an open dropdown), plus the
+        // ribbon's own visibility, so hover can never land on geometry
+        // this frame didn't actually draw.
+        //
+        // Enhancement-only, per issue #97/#98: no command runs from this
+        // branch, and nothing else in `handle` ever reads
+        // `self.ribbon_hover` — a backend that never reports bare
+        // pointer motion (`JDonaghy/quadraui#3254`) just never redraws
+        // here, leaving the keyboard-only path (#98) as the only way to
+        // reach the same buttons.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && !self.menu_dropdown_open()
+            && let UiEvent::MouseMoved { position, buttons } = &event
+            && *buttons == ButtonMask::default()
+            && let Some((_, toolbar_rect)) = self.ribbon_rects(backend)
+        {
+            let active_tab = self
+                .resolved_ribbon_active_tab()
+                .and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name));
+            let changed = match active_tab {
+                Some(tab) if toolbar_rect.contains(*position) => {
+                    let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+                    let layout = backend.layout_primitive(toolbar_rect, &bar).layout;
+                    self.ribbon_hover.update(
+                        &layout,
+                        position.x - toolbar_rect.x,
+                        position.y - toolbar_rect.y,
+                    )
+                }
+                _ => self.ribbon_hover.clear(),
+            };
+            if changed {
                 return Reaction::Redraw;
             }
         }
