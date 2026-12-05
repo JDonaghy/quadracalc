@@ -2526,6 +2526,19 @@ impl AppLogic for CalcApp {
                 return Reaction::Redraw;
             }
         }
+        // Ctrl+F1 (Cmd+F1 on macOS) toggles the ribbon — Excel's own
+        // shortcut for it, and `menu::RIBBON_VISIBLE`'s own View ›
+        // Ribbon id, so this chord and that menu item stay a single
+        // source of truth instead of a second flip of `ribbon_visible`
+        // here. Same "outside an active edit" guard as every shortcut
+        // above.
+        if self.grid.editing.is_none()
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && (modifiers.ctrl || modifiers.cmd)
+            && matches!(key, Key::Named(NamedKey::F(1)))
+        {
+            return self.run_command_id(menu::RIBBON_VISIBLE, backend);
+        }
         // Ctrl+F3 (Cmd+F3 on macOS) toggles the Name Manager sidebar —
         // see `crate::sidebar`'s module doc for why that's GridCraft's
         // own shortcut for `formulas.nameManager` rather than one this
@@ -4936,6 +4949,63 @@ mod tests {
         // back to the viewport default now that it's explicitly set.
         app.run_command_id(menu::BANDED_ROWS, &mut b);
         assert_eq!(app.ribbon_visible, Some(true));
+    }
+
+    /// Ctrl+F1 — Excel's own convention for toggling the ribbon — drives
+    /// the exact same `menu::RIBBON_VISIBLE` id as View › Ribbon, through
+    /// `handle` rather than `run_command_id` directly, and the grid band
+    /// grows back into the rows the ribbon vacates: `Self::bands` gives
+    /// every row not spent on fixed chrome to the grid, so expanding and
+    /// collapsing the ribbon must move `content_bands(..).grid.y`, not
+    /// add a fixed row the grid never gets back.
+    #[test]
+    fn ctrl_f1_toggles_the_ribbon_and_the_grid_band_reclaims_its_rows() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+        assert!(
+            CalcApp::default_ribbon_visible(&b),
+            "this fixture's own viewport should start expanded"
+        );
+        let grid_y_with_ribbon = app.content_bands(&b).grid.y;
+
+        let reaction = app.handle(
+            key(
+                NamedKey::F(1),
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            &mut b,
+        );
+
+        assert_eq!(reaction, Reaction::Redraw);
+        assert_eq!(app.ribbon_visible, Some(false));
+        assert_eq!(
+            app.ribbon_rects(&b),
+            None,
+            "a collapsed ribbon paints nothing"
+        );
+        let grid_y_without_ribbon = app.content_bands(&b).grid.y;
+        assert!(
+            grid_y_without_ribbon < grid_y_with_ribbon,
+            "the grid band should reclaim the ribbon's rows once it collapses"
+        );
+
+        // Pressing it again expands the ribbon back.
+        app.handle(
+            key(
+                NamedKey::F(1),
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            &mut b,
+        );
+        assert_eq!(app.ribbon_visible, Some(true));
+        assert_eq!(app.content_bands(&b).grid.y, grid_y_with_ribbon);
     }
 
     /// A TUI viewport wide/tall enough that `default_ribbon_visible`
