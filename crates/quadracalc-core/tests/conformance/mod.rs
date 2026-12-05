@@ -1118,26 +1118,29 @@ pub fn delete_clears_selected_range<D: ConformanceDriver + DriverInput>(d: &mut 
 /// Backspace clears the active cell alone — unlike Delete above, which
 /// clears the whole selection and leaves it idle — and opens an empty
 /// edit on it in the same keystroke, matching Excel. Needs a blank
-/// `CalcApp::new()` as its fixture.
+/// `CalcApp::new()` as its fixture. The cell text is deliberately
+/// unlike any chrome label: `screen_has` is a substring match, and a
+/// short word such as "old" also matches the ribbon's "Bold" button
+/// whenever that button fits in the window.
 pub fn backspace_clears_and_starts_editing<D: ConformanceDriver + DriverInput>(d: &mut D) {
-    d.type_text("old");
+    d.type_text("zebra");
     ConformanceDriver::press_named(d, NamedKey::Enter); // commits A1, moves to A2
     assert!(
-        d.screen_has("old"),
+        d.screen_has("zebra"),
         "the committed text should be on screen before Backspace"
     );
 
     ConformanceDriver::press_named(d, NamedKey::Up); // back to A1
     ConformanceDriver::press_named(d, NamedKey::Backspace);
-    d.type_text("x");
+    d.type_text("quokka");
     ConformanceDriver::press_named(d, NamedKey::Enter);
 
     assert!(
-        d.screen_has("x"),
-        "Backspace should open an empty edit that \"x\" lands in"
+        d.screen_has("quokka"),
+        "Backspace should open an empty edit that \"quokka\" lands in"
     );
     assert!(
-        !d.screen_has("old"),
+        !d.screen_has("zebra"),
         "Backspace should have cleared the old value, not left it underneath the new edit"
     );
 }
