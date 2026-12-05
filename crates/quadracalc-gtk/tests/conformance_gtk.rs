@@ -275,3 +275,9 @@ fn gtk_one_wheel_notch_scrolls_three_rows() {
     let mut driver = GtkDriver::new(CalcApp::with_sample().unwrap(), WIDE_W, WIDE_H);
     scenarios::one_wheel_notch_scrolls_three_rows(&mut driver);
 }
+
+#[test]
+fn gtk_ribbon_tab_strip_switches_the_active_tab() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
+}

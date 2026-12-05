@@ -17,7 +17,12 @@ use quadraui::{Key, Modifiers, NamedKey, Point, ScrollDelta, UiEvent};
 use quadracalc_core::CalcApp;
 
 const W: u16 = 100;
-const H: u16 = 30;
+// 2 taller than before the ribbon (issue #95) started docking two more
+// chrome rows under the menu bar: `the_find_count_follows_edits_made_
+// with_the_panel_open` needs sheet row 24 (past the sample data, so
+// guaranteed empty) to still be on screen, the same margin this fixture
+// always left below the sample's own last data row.
+const H: u16 = 32;
 
 fn sample() -> TuiDriver<CalcApp> {
     TuiDriver::new(CalcApp::with_sample().unwrap(), W, H)
@@ -54,6 +59,15 @@ fn scroll(d: &mut TuiDriver<CalcApp>, at: &str, dx: f32, dy: f32) {
         delta: ScrollDelta::new(dx, dy),
         position: Point::new(x, y),
     });
+}
+
+/// The formula bar's own screen row — the name box's " fx " marker is
+/// always on it. Not a hardcoded row index: `CalcApp::ribbon_rects`
+/// (issue #95) docks the ribbon directly under the menu bar, pushing
+/// every chrome row below it (the formula bar included) down by
+/// however many rows the ribbon currently occupies.
+fn formula_bar_row(d: &TuiDriver<CalcApp>) -> u16 {
+    row_of(d, "fx")
 }
 
 /// The screen row whose text contains `needle`.
@@ -169,7 +183,7 @@ fn the_name_box_and_status_bar_follow_the_selection_and_mode() {
         },
         repeat: false,
     });
-    let name_box = line(&d, 1);
+    let name_box = line(&d, formula_bar_row(&d));
     assert!(name_box.contains("A2:B2"), "name box: {name_box:?}");
 
     d.press_named(NamedKey::Down); // a single cell: no summary crowding the hints
@@ -224,7 +238,12 @@ fn dragging_in_the_formula_bar_selects_text_that_typing_replaces() {
     // The formula bar mirrors A1's "Item"; it sits above the grid, so
     // `find` lands on it before the cell's own "Item".
     let bounds = d.find_bounds("Item").unwrap();
-    assert_eq!(bounds.y, 1.0, "formula bar row\n{}", d.screen());
+    assert_eq!(
+        bounds.y,
+        formula_bar_row(&d) as f32,
+        "formula bar row\n{}",
+        d.screen()
+    );
     // From the caret boundary before "I" to the one after "t".
     let y = bounds.y + 0.5;
     d.drag(bounds.x, y, bounds.x + 2.0, y);
@@ -306,10 +325,15 @@ fn escape_collapses_a_selection_instead_of_quitting() {
         },
         repeat: false,
     });
-    assert!(line(&d, 1).contains("A1:A2"), "{}", d.screen());
+    let formula_row = formula_bar_row(&d);
+    assert!(line(&d, formula_row).contains("A1:A2"), "{}", d.screen());
     d.press_named(NamedKey::Escape);
     assert!(!d.exited());
-    assert!(!line(&d, 1).contains("A1:A2"), "{}", d.screen());
+    assert!(
+        !line(&d, formula_row).contains("A1:A2"),
+        "{}",
+        d.screen()
+    );
     d.press_named(NamedKey::Escape);
     assert!(!d.exited(), "Escape with nothing to collapse does nothing");
 }

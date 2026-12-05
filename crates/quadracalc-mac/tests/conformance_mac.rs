@@ -278,3 +278,9 @@ fn mac_arrow_after_a_value_still_commits() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::arrow_after_a_value_still_commits(&mut driver);
 }
+
+#[test]
+fn mac_ribbon_tab_strip_switches_the_active_tab() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
+}

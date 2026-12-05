@@ -21,7 +21,7 @@
 //! encountered — catalog order, same as both menu groupers preserve.
 
 use gridcraft_engine::Session;
-use quadraui::Icon;
+use quadraui::{Icon, TabBar, TabItem, Toolbar, ToolbarButton, WidgetId};
 
 use crate::palette::{self, Entry};
 
@@ -109,6 +109,96 @@ pub fn icon_for(id: &str) -> Option<Icon> {
         _ => return None,
     };
     Some(Icon::new(glyph, fallback))
+}
+
+/// This frame's ribbon tab-strip as a quadraui [`TabBar`] — the exact
+/// same primitive [`crate::sheets::tab_bar`] builds for the sheet tabs,
+/// so the two strips share one hit-test/paint path (`TabBarHit::Tab(i)`
+/// indexes `tabs`, same as it indexes the sheet list there). `active`
+/// names whichever tab [`CalcApp::resolved_ribbon_active_tab`] resolved
+/// to this frame — a name `tabs` doesn't contain (stale after a catalog
+/// change, or simply absent) just leaves every tab unmarked rather than
+/// panicking, since `TabItem::is_active` is a plain bool per entry, not
+/// an index into `tabs` that could go out of range.
+pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
+    TabBar {
+        id: WidgetId::new("quadracalc-ribbon-tabs"),
+        tabs: tabs
+            .iter()
+            .map(|t| TabItem {
+                label: format!(" {} ", t.tab),
+                is_active: t.tab == active,
+                is_closable: false,
+                ..Default::default()
+            })
+            .collect(),
+        scroll_offset: 0,
+        right_segments: vec![],
+        active_accent: None,
+        show_tab_close: false,
+        compact: false,
+        ..TabBar::default()
+    }
+}
+
+/// One ribbon tab's body as a quadraui [`Toolbar`]: one bracket-frame
+/// [`ToolbarButton::Group`] per [`RibbonGroupView`], each holding one
+/// [`ToolbarButton::Action`] per [`Entry`] — `enabled`/`disabled_reason`
+/// carried straight through, so a button greys out for the same reason
+/// the palette's own row for the same id would.
+///
+/// `v1` ships with these primitives as-is: uniform-size buttons, a
+/// bracket frame with no painted caption — captions and big/small
+/// button sizing need `ToolbarButton::Group` chrome quadraui doesn't
+/// have yet (<https://github.com/JDonaghy/quadraui/issues/3253>), and
+/// hand-rolling that here would just be this crate reimplementing a
+/// widget quadraui itself ought to own.
+///
+/// `nerd_font_glyphs` picks [`icon_for`]'s glyph half when `true`, its
+/// ASCII fallback otherwise — resolved here rather than deferred to a
+/// [`quadraui::ToolbarIcons`] table since `CalcApp::render` has no
+/// `Backend` of its own to read `nerd_fonts_enabled()` from (unlike
+/// `CalcApp::refresh`, which already threads this same flag onto
+/// `backend.set_nerd_fonts` every frame).
+pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
+    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(
+        tab.groups
+            .iter()
+            .map(|group| ToolbarButton::Group {
+                id: WidgetId::new(format!("quadracalc-ribbon-group:{}:{}", tab.tab, group.group)),
+                items: group
+                    .items
+                    .iter()
+                    .map(|entry| action_button(entry, nerd_font_glyphs))
+                    .collect(),
+                exclusive: false,
+                label: None,
+            })
+            .collect(),
+    )
+}
+
+/// One [`ToolbarButton::Action`] for `entry` — the per-button half of
+/// [`toolbar`], split out so it stays a single expression per group
+/// above.
+fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
+    let icon = icon_for(entry.id).map(|icon| {
+        if nerd_font_glyphs {
+            icon.glyph
+        } else {
+            icon.fallback
+        }
+    });
+    ToolbarButton::Action {
+        id: WidgetId::new(entry.id),
+        label: entry.label.into(),
+        icon,
+        key_hint: None,
+        enabled: entry.enabled,
+        is_active: false,
+        tooltip: entry.disabled_reason.clone().unwrap_or_default(),
+        spec: None,
+    }
 }
 
 #[cfg(test)]
@@ -259,5 +349,77 @@ mod tests {
     #[test]
     fn an_uncurated_id_has_no_icon() {
         assert_eq!(icon_for("insert.equation"), None);
+    }
+
+    #[test]
+    fn tab_strip_marks_only_the_active_tab() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let bar = tab_strip(&tabs, "Insert");
+        assert_eq!(bar.tabs.len(), tabs.len());
+        for (view, item) in tabs.iter().zip(bar.tabs.iter()) {
+            assert_eq!(item.is_active, view.tab == "Insert");
+        }
+    }
+
+    #[test]
+    fn tab_strip_leaves_every_tab_unmarked_for_an_unknown_active_name() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let bar = tab_strip(&tabs, "Nonexistent");
+        assert!(bar.tabs.iter().all(|t| !t.is_active));
+    }
+
+    #[test]
+    fn toolbar_has_one_group_per_ribbon_group_and_one_action_per_entry() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
+        let bar = toolbar(home, false);
+        assert_eq!(bar.buttons.len(), home.groups.len());
+        for (group, button) in home.groups.iter().zip(bar.buttons.iter()) {
+            let ToolbarButton::Group { items, .. } = button else {
+                panic!("expected every top-level button to be a Group");
+            };
+            assert_eq!(items.len(), group.items.len());
+        }
+    }
+
+    #[test]
+    fn toolbar_action_carries_the_entrys_enabled_state_and_id() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let insert = tabs.iter().find(|t| t.tab == "Insert").unwrap();
+        let bar = toolbar(insert, false);
+        let found = bar.buttons.iter().find_map(|b| match b {
+            ToolbarButton::Group { items, .. } => items.iter().find_map(|i| match i {
+                ToolbarButton::Action { id, enabled, .. } if id.as_str() == "insert.equation" => {
+                    Some(*enabled)
+                }
+                _ => None,
+            }),
+            _ => None,
+        });
+        assert_eq!(found, Some(false));
+    }
+
+    #[test]
+    fn toolbar_picks_the_nerd_font_glyph_or_the_ascii_fallback() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
+        let find_icon = |bar: &Toolbar| -> Option<String> {
+            bar.buttons.iter().find_map(|b| match b {
+                ToolbarButton::Group { items, .. } => items.iter().find_map(|i| match i {
+                    ToolbarButton::Action { id, icon, .. } if id.as_str() == "home.bold" => {
+                        icon.clone()
+                    }
+                    _ => None,
+                }),
+                _ => None,
+            })
+        };
+        assert_eq!(find_icon(&toolbar(home, true)), Some("\u{f032}".to_string()));
+        assert_eq!(find_icon(&toolbar(home, false)), Some("Bold".to_string()));
     }
 }

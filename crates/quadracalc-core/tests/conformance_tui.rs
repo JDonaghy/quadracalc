@@ -507,3 +507,15 @@ fn save_from_quit_dialog_writes_in_place_with_an_existing_path() {
         "Save should have written the edit to {scratch:?} in place"
     );
 }
+
+#[test]
+fn tui_ribbon_tab_strip_switches_the_active_tab() {
+    // Wider than the 80-column default: "Developer" is the catalog's
+    // 11th ribbon tab, and the ten ahead of it (File, Home, Insert,
+    // Draw, Page Layout, Formulas, Data, Review, View, Automate) already
+    // run past column 80 on the tab strip's own `ToolbarOverflow::Clip`
+    // layout (`crate::ribbon::tab_strip` passes no scroll offset of its
+    // own).
+    let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
+    scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
+}
