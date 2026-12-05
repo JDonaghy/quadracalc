@@ -288,3 +288,9 @@ fn win_ribbon_tab_strip_switches_the_active_tab() {
     let mut driver = WinDriver::new(CalcApp::new(), W, H);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
+
+#[test]
+fn win_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
+}
