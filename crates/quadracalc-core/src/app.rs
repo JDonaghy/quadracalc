@@ -173,6 +173,29 @@ pub struct CalcApp {
     /// Zebra-stripe the grid's body rows ([`CellGrid::striped`]). On by
     /// default; a workbook has no setting of its own for it.
     striped: bool,
+    /// Explicit opt-in for Nerd Font icon glyphs (`menu::NERD_FONT_GLYPHS`,
+    /// View › Nerd Font Glyphs) — an app setting with no catalog
+    /// counterpart, toggled by `run_command_id` the same way `striped` is.
+    /// Starts `false` on every backend, never auto-detected: an
+    /// unconfigured SSH session should be assumed glyph-less, matching
+    /// lazygit's/yazi's own precedent. `Backend::nerd_fonts_enabled`
+    /// defaults `true` on GTK/macOS/Windows (each bundles its own
+    /// fallback-free icon font), but `refresh` drives `Backend::
+    /// set_nerd_fonts` from this field every frame on every backend, so
+    /// this flag — not that backend-level default — is the one thing
+    /// deciding whether any future glyph-resolving widget shows the Nerd
+    /// Font form or its plain-text fallback.
+    nerd_font_glyphs: bool,
+    /// Whether the ribbon (`crate::ribbon` builds its view tree; nothing
+    /// paints it yet) should show expanded, from `menu::RIBBON_VISIBLE`
+    /// (View › Ribbon). `None` until the user explicitly toggles it —
+    /// `refresh` then falls back to `Self::default_ribbon_visible` every
+    /// frame, collapsed on a narrow/short TUI viewport, rather than
+    /// pinning a value computed once against whatever size the window
+    /// happened to be at startup. `Some` once toggled, same as `striped`:
+    /// the user's explicit choice persists regardless of viewport size
+    /// from then on.
+    ribbon_visible: Option<bool>,
     /// The find/replace panel while it's open — see `crate::find`.
     find: Option<FindBar>,
     /// The open find panel's matches on the active sheet, in reading
@@ -383,6 +406,8 @@ impl CalcApp {
             app_menu,
             app_menu_state: AppMenuState::default(),
             striped: true,
+            nerd_font_glyphs: false,
+            ribbon_visible: None,
             find: None,
             find_hits: Vec::new(),
             context_menu: None,
@@ -1276,6 +1301,30 @@ impl CalcApp {
         backend.chrome_line_height() <= 1.0
     }
 
+    /// `Self::default_ribbon_visible`'s own narrow/short cutoff — a
+    /// classic 80×24 terminal still shows the ribbon expanded; a
+    /// narrower or shorter one (a half-width tmux/`screen -x` pane, a
+    /// small SSH window) starts collapsed instead, since a multi-group
+    /// tab strip has nowhere to go there. `backend.viewport()` reports
+    /// TUI dimensions directly in terminal cells (see `Self::cell_size`'s
+    /// own doc on surface-native units), so these compare straight
+    /// against `vp.width`/`vp.height` with no unit conversion.
+    const RIBBON_MIN_COLS: f32 = 80.0;
+    const RIBBON_MIN_ROWS: f32 = 20.0;
+
+    /// Default for `ribbon_visible` before the user ever picks one via
+    /// `menu::RIBBON_VISIBLE` — always expanded on a pixel backend (a
+    /// resizable GTK/macOS/Windows window has no equivalent squeeze),
+    /// collapsed on a TUI viewport narrower or shorter than
+    /// `Self::RIBBON_MIN_COLS`×`Self::RIBBON_MIN_ROWS`.
+    fn default_ribbon_visible(backend: &dyn Backend) -> bool {
+        if !Self::is_tui_shaped(backend) {
+            return true;
+        }
+        let vp = backend.viewport();
+        vp.width >= Self::RIBBON_MIN_COLS && vp.height >= Self::RIBBON_MIN_ROWS
+    }
+
     /// `(row_height, col_width)` to write onto `CellGrid::default_row_height`/
     /// `CellGrid::default_col_width`, derived from the backend's own
     /// chrome metrics. Those fields are raw surface-native
@@ -1448,12 +1497,24 @@ impl CalcApp {
             self.search(false, backend);
         }
 
+        // Drives `Backend::nerd_fonts_enabled` from this app's own
+        // setting every frame — see `nerd_font_glyphs`'s own doc for why
+        // this, not the backend's default, is the one source of truth
+        // once this field exists.
+        backend.set_nerd_fonts(self.nerd_font_glyphs);
+        let ribbon_visible = self
+            .ribbon_visible
+            .unwrap_or_else(|| Self::default_ribbon_visible(backend));
         // Re-classify against the engine's current state — e.g. "Undo"
         // greys out the instant there's nothing left to undo. Cheap
         // enough to rebuild every refresh (same cost the palette already
         // pays every time it opens) rather than tracking what changed.
-        self.app_menu
-            .set_menus(menu::menus_for(&self.session, self.striped));
+        self.app_menu.set_menus(menu::menus_for(
+            &self.session,
+            self.striped,
+            self.nerd_font_glyphs,
+            ribbon_visible,
+        ));
 
         self.view = View {
             grid: Some(grid),
@@ -3785,14 +3846,28 @@ impl CalcApp {
 
     /// Run one command a menu item, a context-menu item or the palette
     /// names: the few ids this app handles itself (quit, find/replace,
-    /// banded rows), a parameter picker for the ids that need one, and
-    /// every other catalog id through the engine.
+    /// banded rows, Nerd Font Glyphs, the ribbon's visibility), a
+    /// parameter picker for the ids that need one, and every other
+    /// catalog id through the engine.
     fn run_command_id(&mut self, id_str: &str, backend: &mut dyn Backend) -> Reaction {
         if id_str == menu::QUIT {
             return self.request_quit(backend);
         }
         if id_str == menu::BANDED_ROWS {
             self.striped = !self.striped;
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        if id_str == menu::NERD_FONT_GLYPHS {
+            self.nerd_font_glyphs = !self.nerd_font_glyphs;
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        if id_str == menu::RIBBON_VISIBLE {
+            let resolved = self
+                .ribbon_visible
+                .unwrap_or_else(|| Self::default_ribbon_visible(backend));
+            self.ribbon_visible = Some(!resolved);
             self.refresh(backend);
             return Reaction::Redraw;
         }
@@ -4549,4 +4624,83 @@ mod tests {
     // out of scope here. `!modifiers.ctrl` is kept anyway, both because
     // it's the narrow, correct condition and so a future quadraui fix
     // doesn't silently regress through this guard.
+
+    /// View › Nerd Font Glyphs toggles `nerd_font_glyphs` and drives
+    /// `Backend::set_nerd_fonts` from it on the very next `refresh` —
+    /// confirmed through `backend.nerd_fonts_enabled()`, the same getter
+    /// `Self::layout_ctx` reads every frame, rather than the private
+    /// field directly.
+    #[test]
+    fn nerd_font_glyphs_toggles_and_drives_the_backend_flag() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.setup(&mut b);
+        assert!(
+            !b.nerd_fonts_enabled(),
+            "Nerd Font Glyphs starts off, on every backend"
+        );
+
+        app.run_command_id(menu::NERD_FONT_GLYPHS, &mut b);
+        assert!(app.nerd_font_glyphs);
+        assert!(
+            b.nerd_fonts_enabled(),
+            "toggling it on should flip the backend's own flag too"
+        );
+
+        app.run_command_id(menu::NERD_FONT_GLYPHS, &mut b);
+        assert!(!app.nerd_font_glyphs);
+        assert!(!b.nerd_fonts_enabled());
+    }
+
+    /// `default_ribbon_visible`'s own narrow/short TUI cutoff: a classic
+    /// 80×24 terminal (and anything bigger) stays expanded, a smaller one
+    /// (half a split tmux pane, a small SSH window) starts collapsed.
+    #[test]
+    fn default_ribbon_visible_collapses_on_a_narrow_or_short_tui_viewport() {
+        let mut wide = TuiBackend::new();
+        wide.begin_frame(Viewport::new(80.0, 24.0, 1.0));
+        assert!(CalcApp::default_ribbon_visible(&wide));
+
+        let narrow = {
+            let mut b = TuiBackend::new();
+            b.begin_frame(Viewport::new(60.0, 24.0, 1.0));
+            b
+        };
+        assert!(!CalcApp::default_ribbon_visible(&narrow));
+
+        let short = {
+            let mut b = TuiBackend::new();
+            b.begin_frame(Viewport::new(80.0, 15.0, 1.0));
+            b
+        };
+        assert!(!CalcApp::default_ribbon_visible(&short));
+    }
+
+    /// View › Ribbon toggles away from whatever `default_ribbon_visible`
+    /// picked for this viewport, and the user's explicit choice then
+    /// stays pinned — it doesn't snap back to the viewport-derived
+    /// default on the next `refresh` the way the unset `None` state does.
+    #[test]
+    fn ribbon_visible_toggle_overrides_the_viewport_default_and_stays_pinned() {
+        let mut app = CalcApp::new();
+        let mut b = backend(); // 40x20: narrower than `RIBBON_MIN_COLS`.
+        app.setup(&mut b);
+        assert!(
+            !CalcApp::default_ribbon_visible(&b),
+            "this fixture's own viewport should start collapsed"
+        );
+        assert!(app.ribbon_visible.is_none(), "unset until toggled");
+
+        app.run_command_id(menu::RIBBON_VISIBLE, &mut b);
+        assert_eq!(
+            app.ribbon_visible,
+            Some(true),
+            "toggling should flip away from the collapsed default"
+        );
+
+        // A later `refresh` (any command runs one) must not snap this
+        // back to the viewport default now that it's explicitly set.
+        app.run_command_id(menu::BANDED_ROWS, &mut b);
+        assert_eq!(app.ribbon_visible, Some(true));
+    }
 }

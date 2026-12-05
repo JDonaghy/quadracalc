@@ -59,16 +59,35 @@ pub const QUIT: &str = "quadracalc.quit";
 /// `CalcApp::run_command_id`.
 pub const BANDED_ROWS: &str = "quadracalc.bandedRows";
 
+/// Sentinel id for View › Nerd Font Glyphs — an app setting with no
+/// catalog counterpart, toggled by `CalcApp::run_command_id`. Explicit
+/// opt-in (defaults `false`, see that field's own doc): matches
+/// lazygit's/yazi's precedent of never auto-detecting Nerd Font support,
+/// since an unconfigured SSH session should be assumed glyph-less.
+pub const NERD_FONT_GLYPHS: &str = "quadracalc.nerdFontGlyphs";
+
+/// Sentinel id for View › Ribbon — an app setting with no catalog
+/// counterpart, toggled by `CalcApp::run_command_id`. Defaults collapsed
+/// on a narrow/short TUI viewport (`CalcApp::default_ribbon_visible`).
+pub const RIBBON_VISIBLE: &str = "quadracalc.ribbonVisible";
+
 /// Build this frame's menu bar from `session`'s current classification
 /// (`palette::entries`) — the same enabled/disabled-with-reason logic
 /// the command palette already uses, so e.g. "Undo" greys out the
 /// moment there's nothing left to undo.
 pub fn menus(session: &Session) -> Vec<MenuDef> {
-    menus_for(session, true)
+    menus_for(session, true, false, true)
 }
 
-/// [`menus`], with View › Banded Rows checked when `banded_rows`.
-pub fn menus_for(session: &Session, banded_rows: bool) -> Vec<MenuDef> {
+/// [`menus`], with View › Banded Rows checked when `banded_rows`, View ›
+/// Nerd Font Glyphs checked when `nerd_font_glyphs`, and View › Ribbon
+/// checked when `ribbon_visible`.
+pub fn menus_for(
+    session: &Session,
+    banded_rows: bool,
+    nerd_font_glyphs: bool,
+    ribbon_visible: bool,
+) -> Vec<MenuDef> {
     let entries = palette::entries(session);
     let mut menus: Vec<MenuDef> = TABS
         .iter()
@@ -103,6 +122,12 @@ pub fn menus_for(session: &Session, banded_rows: bool) -> Vec<MenuDef> {
         let mut banded = action(BANDED_ROWS, "Banded Rows");
         banded.checked = Some(banded_rows);
         view.items.push(banded);
+        let mut nerd_fonts = action(NERD_FONT_GLYPHS, "Nerd Font Glyphs");
+        nerd_fonts.checked = Some(nerd_font_glyphs);
+        view.items.push(nerd_fonts);
+        let mut ribbon = action(RIBBON_VISIBLE, "Ribbon");
+        ribbon.checked = Some(ribbon_visible);
+        view.items.push(ribbon);
     }
     menus
 }
@@ -475,5 +500,41 @@ mod tests {
                 "{id} should have a key_equivalent hint"
             );
         }
+    }
+
+    /// View › Nerd Font Glyphs and View › Ribbon are app-setting
+    /// sentinels with no `CATALOG` placement, same shape as Banded Rows
+    /// above — confirm both show up in the View menu with `checked`
+    /// mirroring whatever `menus_for` was handed, independent of each
+    /// other and of Banded Rows.
+    #[test]
+    fn nerd_font_glyphs_and_ribbon_visible_reflect_the_flags_menus_for_is_given() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let view = menus_for(&session, false, true, false)
+            .into_iter()
+            .find(|m| m.id.as_str() == "menu:view")
+            .unwrap();
+
+        let nerd_fonts = view
+            .items
+            .iter()
+            .find(|i| i.id == Some(WidgetId::new(NERD_FONT_GLYPHS)))
+            .expect("View menu should have a Nerd Font Glyphs item");
+        assert_eq!(nerd_fonts.checked, Some(true));
+
+        let ribbon = view
+            .items
+            .iter()
+            .find(|i| i.id == Some(WidgetId::new(RIBBON_VISIBLE)))
+            .expect("View menu should have a Ribbon item");
+        assert_eq!(ribbon.checked, Some(false));
+
+        let banded = view
+            .items
+            .iter()
+            .find(|i| i.id == Some(WidgetId::new(BANDED_ROWS)))
+            .expect("View menu should still have Banded Rows");
+        assert_eq!(banded.checked, Some(false));
     }
 }
