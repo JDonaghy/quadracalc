@@ -219,7 +219,10 @@ mod tests {
             "formulas.autoSum",
         ] {
             assert!(catalog_ids.contains(&id), "{id} is not in CATALOG");
-            assert!(icon_for(id).is_some(), "icon_for({id}) should map to an icon");
+            assert!(
+                icon_for(id).is_some(),
+                "icon_for({id}) should map to an icon"
+            );
         }
     }
 
