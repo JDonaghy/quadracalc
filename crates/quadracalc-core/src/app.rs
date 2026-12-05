@@ -39,7 +39,7 @@ use quadraui::{
     FindReplaceEvent, FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit,
     Modifiers, MouseButton, NamedKey, Point, PointerKind, PointerShape, Reaction, Rect,
     RoutedEvent, ScreenLayout, SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface,
-    TabBar, TabBarHit, TextField, UiEvent, WidgetId, resolve_bar_height,
+    TabBar, TabBarHit, TextField, ToolbarHit, UiEvent, WidgetId, resolve_bar_height,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +57,7 @@ use crate::palette::{CommandPalette, Outcome as PaletteOutcome};
 use crate::param_prompt::{self, ParamPrompt, PromptOutcome};
 use crate::point_mode::{self, PointSession};
 use crate::quit_dialog::{QuitDialog, QuitOutcome};
+use crate::ribbon;
 use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
@@ -196,6 +197,14 @@ pub struct CalcApp {
     /// the user's explicit choice persists regardless of viewport size
     /// from then on.
     ribbon_visible: Option<bool>,
+    /// Which ribbon tab's `Toolbar` `render` paints below the tab strip
+    /// — `None` until the user clicks a different tab, same shape as
+    /// `ribbon_visible`. `Self::resolved_ribbon_active_tab` is the one
+    /// place that falls this back to `self.view.ribbon_tabs`'s first tab
+    /// whenever this names a tab that no longer exists (or hasn't been
+    /// picked yet), so every other reader can assume it already agrees
+    /// with what's on screen.
+    ribbon_active_tab: Option<&'static str>,
     /// The find/replace panel while it's open — see `crate::find`.
     find: Option<FindBar>,
     /// The open find panel's matches on the active sheet, in reading
@@ -321,6 +330,15 @@ pub struct View {
     /// doc for why this is a quadraui [`Chart`] already resolved to
     /// plain numbers, not the engine's own `Chart` model.
     pub charts: Vec<Chart>,
+    /// This frame's ribbon model (`crate::ribbon::ribbon_tabs`),
+    /// classified against the engine's current state exactly like
+    /// `CalcApp::app_menu`'s own `menu::menus_for` rebuild — every
+    /// catalog placement, not just `crate::menu::TABS`'s curated subset,
+    /// so a contextual tab (Developer, …) still shows up here. Rebuilt
+    /// unconditionally every `refresh`, whether or not the ribbon is
+    /// currently visible, the same "cheap enough to always pay for" call
+    /// the menu bar already makes.
+    pub ribbon_tabs: Vec<crate::ribbon::RibbonTabView>,
     /// Whether a keyboard point-mode session (`crate::point_mode`) is
     /// live this frame — the status bar's "Point" word, shown alongside
     /// (not instead of) its own Enter/Edit indicator, since point mode
@@ -408,6 +426,7 @@ impl CalcApp {
             striped: true,
             nerd_font_glyphs: false,
             ribbon_visible: None,
+            ribbon_active_tab: None,
             find: None,
             find_hits: Vec::new(),
             context_menu: None,
@@ -1140,27 +1159,32 @@ impl CalcApp {
 
     /// This frame's [`Bands`] — formula bar, grid body, status bar —
     /// resolved from `backend`'s own viewport/line-height, offset below
-    /// [`Self::menu_bar_rect`] (this app's own fourth chrome row;
-    /// `formula_bar::bands` only knows about the other two). Called
-    /// identically by `render` (to paint) and `handle` (to hit-test and
-    /// to size the grid controller's own layout), so the two can never
-    /// disagree on where each band sits.
-    fn bands(backend: &dyn Backend) -> Bands {
+    /// [`Self::menu_bar_rect`] plus `ribbon_h` (this app's own fourth and
+    /// fifth chrome rows; `formula_bar::bands` only knows about the
+    /// other two). `ribbon_h` is always `self.ribbon_bar_height(backend)`
+    /// — a bare parameter rather than `&self` so the handful of callers
+    /// that only want the menu bar's own offset (none exist today, but
+    /// the split keeps this method testable on plain geometry, same as
+    /// `Self::resolve_cell_size`). Called identically by `render` (to
+    /// paint) and `handle` (to hit-test and to size the grid
+    /// controller's own layout), so the two can never disagree on where
+    /// each band sits.
+    fn bands(backend: &dyn Backend, ribbon_h: f32) -> Bands {
         let vp = backend.viewport();
         let lh = backend.line_height().max(1.0);
-        let menu_h = Self::menu_bar_rect(backend).height;
-        let b = formula_bar::bands(vp.width, (vp.height - menu_h).max(0.0), lh);
+        let offset = (Self::menu_bar_rect(backend).height + ribbon_h).min(vp.height);
+        let b = formula_bar::bands(vp.width, (vp.height - offset).max(0.0), lh);
         Bands {
             formula: Rect::new(
                 b.formula.x,
-                b.formula.y + menu_h,
+                b.formula.y + offset,
                 b.formula.width,
                 b.formula.height,
             ),
-            grid: Rect::new(b.grid.x, b.grid.y + menu_h, b.grid.width, b.grid.height),
+            grid: Rect::new(b.grid.x, b.grid.y + offset, b.grid.width, b.grid.height),
             status: Rect::new(
                 b.status.x,
-                b.status.y + menu_h,
+                b.status.y + offset,
                 b.status.width,
                 b.status.height,
             ),
@@ -1209,12 +1233,13 @@ impl CalcApp {
         (cells, Some(panel))
     }
 
-    /// `Self::bands(backend)` with `grid` narrowed to leave room for
+    /// `Self::bands` (with this frame's own `Self::ribbon_bar_height`
+    /// already folded in) with `grid` narrowed to leave room for
     /// `sidebar_rect` on the right when `self.sidebar` is open —
     /// resolved once here so `grid_rect`/`tab_bar_rect`/`render` can't
     /// disagree on how much width the sidebar actually took.
     fn content_bands(&self, backend: &dyn Backend) -> Bands {
-        let mut bands = Self::bands(backend);
+        let mut bands = Self::bands(backend, self.ribbon_bar_height(backend));
         if let Some(sidebar) = self.sidebar_rect(backend) {
             bands.grid.width -= sidebar.width;
         }
@@ -1242,7 +1267,7 @@ impl CalcApp {
     }
 
     /// The Name Manager sidebar's rect, carved off the right edge of
-    /// `Self::bands(backend).grid` — the same band `carve_tab_strip`
+    /// `Self::bands`'s own `grid` band — the same band `carve_tab_strip`
     /// carves its own strip out of, just the other axis. `None` while
     /// `self.sidebar` is closed, so every caller that narrows around
     /// this (`content_bands`, `render`, `handle`'s own click routing)
@@ -1252,7 +1277,7 @@ impl CalcApp {
         if !self.sidebar.is_open() {
             return None;
         }
-        let grid = Self::bands(backend).grid;
+        let grid = Self::bands(backend, self.ribbon_bar_height(backend)).grid;
         let width = Self::resolve_sidebar_width(grid.width, Self::is_tui_shaped(backend));
         Some(Rect::new(
             grid.x + grid.width - width,
@@ -1323,6 +1348,99 @@ impl CalcApp {
         }
         let vp = backend.viewport();
         vp.width >= Self::RIBBON_MIN_COLS && vp.height >= Self::RIBBON_MIN_ROWS
+    }
+
+    /// `self.ribbon_visible`'s resolved value for this frame —
+    /// `Self::default_ribbon_visible` until the user explicitly toggles
+    /// View › Ribbon. Factored out of `refresh` and `run_command_id`'s
+    /// own `menu::RIBBON_VISIBLE` arm (both used to inline this same
+    /// `unwrap_or_else`) so every other caller — `Self::ribbon_rects`,
+    /// `Self::bands` via `Self::ribbon_bar_height` — agrees with them on
+    /// whether the ribbon is showing this frame.
+    fn resolved_ribbon_visible(&self, backend: &dyn Backend) -> bool {
+        self.ribbon_visible
+            .unwrap_or_else(|| Self::default_ribbon_visible(backend))
+    }
+
+    /// Whether the menu bar currently has a dropdown open — the
+    /// "uncontrolled menu" state `AppMenu::live`'s own doc describes:
+    /// this app never calls `AppMenu::apply`, so the live view lives in
+    /// `self.app_menu_state.view`, not `self.app_menu`'s own (always
+    /// default) one `AppMenu::is_open` reads. `render` uses this to skip
+    /// painting the ribbon while a dropdown is open — an open dropdown's
+    /// own cascade paints into the exact rows the ribbon otherwise
+    /// occupies (`crate::menu::TABS` names overlap `crate::ribbon`'s own
+    /// tab names, and a group header like "Font" can collide with a
+    /// same-named ribbon *button*, e.g. `home.fontName`), and a pixel
+    /// backend's `click_text` resolves that collision to whichever ran
+    /// painted first, not whichever sits visually on top.
+    fn menu_dropdown_open(&self) -> bool {
+        self.app_menu_state
+            .view
+            .as_ref()
+            .is_some_and(|v| v.open_item.is_some())
+    }
+
+    /// `self.ribbon_active_tab`'s resolved value against this frame's
+    /// `self.view.ribbon_tabs`: the user's own pick when it still names
+    /// a tab the catalog places something under this frame, otherwise
+    /// "Home" (Excel's own ribbon always opens there) when the catalog
+    /// has one, otherwise whichever tab happens to be first — same
+    /// "fall back rather than show nothing" reasoning as
+    /// `Self::resolved_ribbon_visible`. `None` only when `ribbon_tabs`
+    /// itself is empty, which a real `CATALOG` never produces.
+    ///
+    /// "Home" over the catalog's own first tab specifically because
+    /// that first tab is "File" (`CATALOG`'s own placement order, not
+    /// alphabetical or curated) — whose own ribbon group duplicates
+    /// labels (`Close`, `Save`, …) the always-visible File dropdown
+    /// menu already shows, so defaulting there would leave two
+    /// same-text, differently-behaved click targets on screen at once.
+    fn resolved_ribbon_active_tab(&self) -> Option<&'static str> {
+        self.ribbon_active_tab
+            .filter(|name| self.view.ribbon_tabs.iter().any(|t| t.tab == *name))
+            .or_else(|| {
+                self.view
+                    .ribbon_tabs
+                    .iter()
+                    .find(|t| t.tab == "Home")
+                    .or_else(|| self.view.ribbon_tabs.first())
+                    .map(|t| t.tab)
+            })
+    }
+
+    /// This frame's ribbon band height: a tab-strip row plus one toolbar
+    /// row, each `resolve_bar_height(backend.chrome_line_height())`
+    /// tall — the same "one chrome row" sizing `Self::menu_bar_rect`
+    /// already uses, doubled since the ribbon is two such rows stacked.
+    /// `0.0` while `Self::resolved_ribbon_visible` is `false`, so
+    /// `Self::bands`'s own offset collapses straight back to just the
+    /// menu bar's height and every content band reclaims the room the
+    /// instant the ribbon collapses.
+    fn ribbon_bar_height(&self, backend: &dyn Backend) -> f32 {
+        if !self.resolved_ribbon_visible(backend) {
+            return 0.0;
+        }
+        resolve_bar_height(backend.chrome_line_height()) * 2.0
+    }
+
+    /// `(tab-strip rect, toolbar rect)`: `Self::ribbon_bar_height`'s own
+    /// band, directly below `Self::menu_bar_rect`, split into its two
+    /// rows. `None` while the ribbon is collapsed, so `render` paints
+    /// nothing and `handle`'s own click routing has nothing to
+    /// hit-test against — both read this instead of re-deriving the
+    /// same geometry by hand, so they can't disagree about where the
+    /// ribbon sits.
+    fn ribbon_rects(&self, backend: &dyn Backend) -> Option<(Rect, Rect)> {
+        if !self.resolved_ribbon_visible(backend) {
+            return None;
+        }
+        let vp = backend.viewport();
+        let menu_h = Self::menu_bar_rect(backend).height;
+        let row_h = resolve_bar_height(backend.chrome_line_height());
+        let tabs = Rect::new(0.0, menu_h, vp.width, row_h);
+        let toolbar = Rect::new(0.0, menu_h + row_h, vp.width, row_h);
+        Some((tabs, toolbar))
     }
 
     /// `(row_height, col_width)` to write onto `CellGrid::default_row_height`/
@@ -1502,9 +1620,7 @@ impl CalcApp {
         // this, not the backend's default, is the one source of truth
         // once this field exists.
         backend.set_nerd_fonts(self.nerd_font_glyphs);
-        let ribbon_visible = self
-            .ribbon_visible
-            .unwrap_or_else(|| Self::default_ribbon_visible(backend));
+        let ribbon_visible = self.resolved_ribbon_visible(backend);
         // Re-classify against the engine's current state — e.g. "Undo"
         // greys out the instant there's nothing left to undo. Cheap
         // enough to rebuild every refresh (same cost the palette already
@@ -1515,11 +1631,16 @@ impl CalcApp {
             self.nerd_font_glyphs,
             ribbon_visible,
         ));
+        // Rebuilt unconditionally, same as `app_menu` just above — see
+        // `View::ribbon_tabs`'s own doc for why this doesn't gate on
+        // `ribbon_visible`.
+        let ribbon_tabs = ribbon::ribbon_tabs(&self.session);
 
         self.view = View {
             grid: Some(grid),
             tab_bar: Some(tab_bar),
             charts,
+            ribbon_tabs,
             sidebar_names,
             selection_label,
             selection_stats,
@@ -1953,6 +2074,55 @@ impl AppLogic for CalcApp {
             rect: menu_bar_rect,
             widget: Box::new(self.app_menu.build_menu_bar()),
         });
+        // The ribbon: a tab-strip `Surface` plus the active tab's own
+        // `Toolbar`, docked directly under the menu bar — nothing
+        // paints while View › Ribbon is off, since `Self::ribbon_rects`
+        // is the same check `handle`'s own click routing makes, so the
+        // two can't disagree about whether (or where) the ribbon is
+        // showing. No engine calls here: `self.view.ribbon_tabs` is
+        // `refresh`'s own classification from this frame, and
+        // `ribbon::toolbar`/`ribbon::tab_strip` just reshape it into
+        // quadraui's `Toolbar`/`TabBar` values, resolving each button's
+        // icon against `self.nerd_font_glyphs` the way
+        // `backend.set_nerd_fonts` already governs every other glyph
+        // this app paints.
+        //
+        // Pushed *after* the menu bar's own `Surface` above rather than
+        // before it: `crate::ribbon::tab_strip`'s own tab names and the
+        // menu bar's top-level labels are the same strings for every
+        // curated tab (`crate::menu::TABS`), and a pixel backend's own
+        // `find`/`find_bounds` test helper (`quadraui::testing::
+        // PixelClickConformance`) resolves a same-text ambiguity to
+        // whichever run painted *first* — the menu bar, not the ribbon
+        // tab strip underneath it, has to win that race so `click_text`
+        // keeps finding the menu's own dropdown trigger instead of
+        // silently switching ribbon tabs instead.
+        //
+        // Skipped entirely while a dropdown is open (`Self::
+        // menu_dropdown_open`): its own cascade — painted separately,
+        // after everything below, by the direct `self.app_menu.render`
+        // call near the end of this function — occupies the exact rows
+        // the ribbon does, and the same first-painted-run ambiguity
+        // above would otherwise let a ribbon button's label (e.g.
+        // `home.fontName`'s "Font") shadow an open dropdown's own
+        // same-named group header.
+        if !self.menu_dropdown_open()
+            && let Some((tabs_rect, toolbar_rect)) = self.ribbon_rects(backend)
+        {
+            let active = self.resolved_ribbon_active_tab();
+            layout.push(Surface::Widget {
+                rect: tabs_rect,
+                widget: Box::new(ribbon::tab_strip(&self.view.ribbon_tabs, active.unwrap_or(""))),
+            });
+            if let Some(tab) = active
+                .and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
+            {
+                layout.push(Surface::Widget {
+                    rect: toolbar_rect,
+                    widget: Box::new(ribbon::toolbar(tab, self.nerd_font_glyphs)),
+                });
+            }
+        }
         // The grid's context menu, over everything but the menu bar's
         // own dropdown (the two never show at once).
         if let Some((menu, rect)) = &self.context_menu {
@@ -2225,6 +2395,60 @@ impl AppLogic for CalcApp {
                 Handled::Ignored => {}
             }
         }
+        // A click on the ribbon — guarded "outside an active edit" like
+        // the menu bar's own click handling just above, since the
+        // ribbon sits in the same chrome tier. The tab-strip row
+        // switches `self.ribbon_active_tab`; a button inside the active
+        // tab's own `Toolbar` runs through the same `run_command_id`
+        // dispatch a menu click or a palette pick already uses, so a
+        // ribbon button greys out, prompts or runs exactly like its
+        // menu/palette counterpart for the same catalog id. Resolved
+        // against the same `Self::ribbon_rects`/`ribbon::tab_strip`/
+        // `ribbon::toolbar` calls `render` just painted, so a click can
+        // never land on geometry this frame didn't actually draw.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && let UiEvent::MouseDown {
+                button: MouseButton::Left,
+                position,
+                ..
+            } = &event
+            && let Some((tabs_rect, toolbar_rect)) = self.ribbon_rects(backend)
+        {
+            if tabs_rect.contains(*position) {
+                let active = self.resolved_ribbon_active_tab().unwrap_or("");
+                let bar = ribbon::tab_strip(&self.view.ribbon_tabs, active);
+                let local_x = position.x - tabs_rect.x;
+                let local_y = position.y - tabs_rect.y;
+                if let TabBarHit::Tab(i) = backend
+                    .layout_primitive(tabs_rect, &bar)
+                    .layout
+                    .hit_test(local_x, local_y)
+                    && let Some(tab) = self.view.ribbon_tabs.get(i)
+                {
+                    self.ribbon_active_tab = Some(tab.tab);
+                }
+                self.refresh(backend);
+                return Reaction::Redraw;
+            }
+            if toolbar_rect.contains(*position) {
+                let hit = self.resolved_ribbon_active_tab().and_then(|name| {
+                    let tab = self.view.ribbon_tabs.iter().find(|t| t.tab == name)?;
+                    let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+                    let local_x = position.x - toolbar_rect.x;
+                    let local_y = position.y - toolbar_rect.y;
+                    match backend.layout_primitive(toolbar_rect, &bar).hit_test(local_x, local_y) {
+                        ToolbarHit::Button(id) => Some(id.as_str().to_string()),
+                        _ => None,
+                    }
+                });
+                if let Some(id) = hit {
+                    return self.run_command_id(&id, backend);
+                }
+                self.refresh(backend);
+                return Reaction::Redraw;
+            }
+        }
         // Ctrl+Q (Cmd+Q on macOS) quits, asking first when there are
         // unsaved changes — outside an active edit, and ahead of the find
         // panel so it works while the panel has the keyboard.
@@ -2320,9 +2544,12 @@ impl AppLogic for CalcApp {
             position,
             ..
         } = &event
-            && Self::split_formula_band(Self::bands(backend).formula, Self::name_box_width(backend))
-                .1
-                .contains(*position)
+            && Self::split_formula_band(
+                Self::bands(backend, self.ribbon_bar_height(backend)).formula,
+                Self::name_box_width(backend),
+            )
+            .1
+            .contains(*position)
         {
             if self.grid.editing.is_none() {
                 let a1 = self.cursor().a1();
@@ -3573,8 +3800,11 @@ impl CalcApp {
         // tracks where the caret actually is. End it rather than let the
         // next arrow splice at a stale range.
         self.point_mode = None;
-        let rect =
-            Self::split_formula_band(Self::bands(backend).formula, Self::name_box_width(backend)).1;
+        let rect = Self::split_formula_band(
+            Self::bands(backend, self.ribbon_bar_height(backend)).formula,
+            Self::name_box_width(backend),
+        )
+        .1;
         let local = |p: Point| Point::new(p.x - rect.x, p.y - rect.y);
         let routed = match event {
             UiEvent::MouseDown {
@@ -3864,9 +4094,7 @@ impl CalcApp {
             return Reaction::Redraw;
         }
         if id_str == menu::RIBBON_VISIBLE {
-            let resolved = self
-                .ribbon_visible
-                .unwrap_or_else(|| Self::default_ribbon_visible(backend));
+            let resolved = self.resolved_ribbon_visible(backend);
             self.ribbon_visible = Some(!resolved);
             self.refresh(backend);
             return Reaction::Redraw;
@@ -4702,5 +4930,179 @@ mod tests {
         // back to the viewport default now that it's explicitly set.
         app.run_command_id(menu::BANDED_ROWS, &mut b);
         assert_eq!(app.ribbon_visible, Some(true));
+    }
+
+    /// A TUI viewport wide/tall enough that `default_ribbon_visible`
+    /// leaves the ribbon expanded with no explicit toggle — the fixture
+    /// every ribbon-geometry test below needs, since the bare `backend()`
+    /// helper above is deliberately narrower than `RIBBON_MIN_COLS`.
+    fn wide_backend() -> TuiBackend {
+        let mut b = TuiBackend::new();
+        b.begin_frame(Viewport::new(80.0, 24.0, 1.0));
+        b
+    }
+
+    /// `Self::ribbon_rects`/`Self::bands` agree on where the ribbon sits:
+    /// the formula band starts exactly `Self::ribbon_bar_height` below the
+    /// menu bar, and the ribbon's own tab-strip/toolbar rows fill that gap
+    /// — no gap and no overlap between the two, on every frame `render`
+    /// and `handle` resolve this from.
+    #[test]
+    fn ribbon_rects_exactly_fill_the_gap_bands_leaves_for_them() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+
+        let (tabs_rect, toolbar_rect) = app.ribbon_rects(&b).expect("ribbon should be visible");
+        let formula_top = app.content_bands(&b).formula.y;
+        assert_eq!(tabs_rect.y + tabs_rect.height, toolbar_rect.y);
+        assert_eq!(
+            toolbar_rect.y + toolbar_rect.height,
+            formula_top,
+            "the formula band should start right where the toolbar row ends"
+        );
+    }
+
+    /// `Self::resolved_ribbon_active_tab` falls back to "Home" until the
+    /// user clicks a different tab, and to "Home" again once the picked
+    /// name no longer exists — not the catalog's own first tab ("File",
+    /// see that method's own doc for why).
+    #[test]
+    fn resolved_ribbon_active_tab_falls_back_to_home() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+        assert_eq!(app.resolved_ribbon_active_tab(), Some("Home"));
+
+        app.ribbon_active_tab = Some("Insert");
+        assert_eq!(app.resolved_ribbon_active_tab(), Some("Insert"));
+
+        app.ribbon_active_tab = Some("Nonexistent");
+        assert_eq!(app.resolved_ribbon_active_tab(), Some("Home"));
+    }
+
+    /// A click on the ribbon tab-strip switches `ribbon_active_tab` to
+    /// the clicked tab — the same `TabBarHit::Tab(i)` dispatch
+    /// `tab_bar_rect`'s own sheet-tabs click handling already uses.
+    #[test]
+    fn clicking_the_ribbon_tab_strip_switches_the_active_tab() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+        let (tabs_rect, _) = app.ribbon_rects(&b).unwrap();
+
+        let bar = ribbon::tab_strip(&app.view.ribbon_tabs, "Home");
+        let insert_idx = app
+            .view
+            .ribbon_tabs
+            .iter()
+            .position(|t| t.tab == "Insert")
+            .expect("Insert should be a ribbon tab");
+        let item = *b
+            .layout_primitive(tabs_rect, &bar)
+            .layout
+            .visible_tabs
+            .get(insert_idx)
+            .expect("the Insert tab should be laid out");
+        let position = Point::new(
+            tabs_rect.x + item.bounds.x + item.bounds.width / 2.0,
+            tabs_rect.y + item.bounds.y + item.bounds.height / 2.0,
+        );
+
+        let reaction = app.handle(
+            UiEvent::MouseDown {
+                widget: None,
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+            },
+            &mut b,
+        );
+
+        assert_eq!(reaction, Reaction::Redraw);
+        assert_eq!(app.resolved_ribbon_active_tab(), Some("Insert"));
+    }
+
+    /// A click on a ribbon button runs its catalog command through the
+    /// same `run_command_id` dispatch a menu click or a palette pick
+    /// already uses — verified against the engine's own state (`cell.get`)
+    /// rather than anything painted, since the actual command here
+    /// (`home.bold`) changes a cell's style, not its text.
+    #[test]
+    fn clicking_a_ribbon_button_runs_its_catalog_command() {
+        let mut app = CalcApp::new();
+        // Wider than `wide_backend`'s own 80 columns: Home's own
+        // Clipboard and Font groups together put "Bold" well past
+        // column 80, and `Toolbar`'s default `ToolbarOverflow::Clip`
+        // (see that type's own doc) just drops whatever doesn't fit
+        // rather than wrapping it onto a second row.
+        let mut b = TuiBackend::new();
+        b.begin_frame(Viewport::new(200.0, 24.0, 1.0));
+        app.setup(&mut b);
+        // Home isn't necessarily the ribbon's own default active tab
+        // (catalog order, not alphabetical or curated) — pin it
+        // explicitly so the coordinates this test computes below match
+        // the same tab `render`/`handle` actually paint/hit-test.
+        app.ribbon_active_tab = Some("Home");
+        let (_, toolbar_rect) = app.ribbon_rects(&b).unwrap();
+
+        let tab = app
+            .view
+            .ribbon_tabs
+            .iter()
+            .find(|t| t.tab == "Home")
+            .expect("Home should be a ribbon tab")
+            .clone();
+        let bar = ribbon::toolbar(&tab, false);
+        let bold_id = WidgetId::new("home.bold");
+        let layout = b.layout_primitive(toolbar_rect, &bar).layout;
+        // A bar this wide (Home's own ~90 catalog placements) may still
+        // not fit even at this fixture's width, in which case
+        // `Toolbar::layout`'s own TUI resolver flattens every `Group`'s
+        // children onto `visible_items` directly instead of nesting them
+        // under `group_children` (`cell_layout::choose_group_tier`'s own
+        // `Flat` tier) — check both shapes rather than assume one.
+        let bounds = layout
+            .visible_items
+            .iter()
+            .find_map(|vis| {
+                if vis.action_id == Some(bold_id) {
+                    return Some(vis.bounds);
+                }
+                vis.group_children
+                    .iter()
+                    .find(|c| c.action_id == Some(bold_id))
+                    .map(|c| c.bounds)
+            })
+            .expect("home.bold should be a visible, clickable ribbon button");
+        let position = Point::new(
+            toolbar_rect.x + bounds.x + bounds.width / 2.0,
+            toolbar_rect.y + bounds.y + bounds.height / 2.0,
+        );
+
+        let before = app.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        assert_ne!(
+            before["style"]["font"]["bold"],
+            serde_json::Value::Bool(true),
+            "A1 should start out not bold"
+        );
+
+        let reaction = app.handle(
+            UiEvent::MouseDown {
+                widget: None,
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+            },
+            &mut b,
+        );
+        assert_eq!(reaction, Reaction::Redraw);
+
+        let after = app.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        assert_eq!(
+            after["style"]["font"]["bold"],
+            serde_json::Value::Bool(true),
+            "clicking Bold on the ribbon should run home.bold against the active cell"
+        );
     }
 }

@@ -1356,3 +1356,37 @@ pub fn arrow_after_a_value_still_commits<D: ConformanceDriver>(d: &mut D) {
          point-mode reference spliced in"
     );
 }
+
+/// Clicking a ribbon tab swaps in that tab's own `Toolbar` — issue #95's
+/// own scenario. Needs a blank `CalcApp::new()` as its fixture, with the
+/// ribbon showing by default (every driver this runs against sizes its
+/// fixture at or above `CalcApp::RIBBON_MIN_COLS`×`RIBBON_MIN_ROWS`, or
+/// is a pixel backend where the ribbon is always expanded).
+///
+/// "Developer" rather than one of the ribbon's own default tabs
+/// (Home/Insert/…) deliberately: `crate::menu::TABS` curates those same
+/// names into the always-visible menu bar too (see `crate::ribbon`'s own
+/// module doc), so `click_text("Home")` would be ambiguous between the
+/// menu bar's label and the ribbon tab-strip's. `crate::menu::TABS`
+/// leaves every contextual tab out, so "Developer" only ever appears in
+/// the ribbon's own tab strip and its own `Toolbar`'s buttons —
+/// unambiguous either way.
+pub fn ribbon_tab_strip_switches_the_active_tab<D: ConformanceDriver>(d: &mut D) {
+    assert!(
+        d.screen_has("Developer"),
+        "the ribbon's own tab strip should list every catalog tab, \
+         including one `crate::menu::TABS` leaves out of the menu bar"
+    );
+    assert!(
+        !d.screen_has("Button (Form Control)"),
+        "Developer's own Controls group shouldn't be showing while a \
+         different tab is active"
+    );
+
+    d.click_text("Developer");
+    assert!(
+        d.screen_has("Button (Form Control)"),
+        "clicking the Developer ribbon tab should swap in its own \
+         Toolbar"
+    );
+}
