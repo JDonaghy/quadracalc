@@ -2112,10 +2112,13 @@ impl AppLogic for CalcApp {
             let active = self.resolved_ribbon_active_tab();
             layout.push(Surface::Widget {
                 rect: tabs_rect,
-                widget: Box::new(ribbon::tab_strip(&self.view.ribbon_tabs, active.unwrap_or(""))),
+                widget: Box::new(ribbon::tab_strip(
+                    &self.view.ribbon_tabs,
+                    active.unwrap_or(""),
+                )),
             });
-            if let Some(tab) = active
-                .and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
+            if let Some(tab) =
+                active.and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
             {
                 layout.push(Surface::Widget {
                     rect: toolbar_rect,
@@ -2437,7 +2440,10 @@ impl AppLogic for CalcApp {
                     let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
                     let local_x = position.x - toolbar_rect.x;
                     let local_y = position.y - toolbar_rect.y;
-                    match backend.layout_primitive(toolbar_rect, &bar).hit_test(local_x, local_y) {
+                    match backend
+                        .layout_primitive(toolbar_rect, &bar)
+                        .hit_test(local_x, local_y)
+                    {
                         ToolbarHit::Button(id) => Some(id.as_str().to_string()),
                         _ => None,
                     }

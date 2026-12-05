@@ -329,11 +329,7 @@ fn escape_collapses_a_selection_instead_of_quitting() {
     assert!(line(&d, formula_row).contains("A1:A2"), "{}", d.screen());
     d.press_named(NamedKey::Escape);
     assert!(!d.exited());
-    assert!(
-        !line(&d, formula_row).contains("A1:A2"),
-        "{}",
-        d.screen()
-    );
+    assert!(!line(&d, formula_row).contains("A1:A2"), "{}", d.screen());
     d.press_named(NamedKey::Escape);
     assert!(!d.exited(), "Escape with nothing to collapse does nothing");
 }
