@@ -141,18 +141,35 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
     }
 }
 
-/// One ribbon tab's body as a quadraui [`Toolbar`]: one bracket-frame
-/// [`ToolbarButton::Group`] per [`RibbonGroupView`], each holding one
+/// One ribbon tab's body as a quadraui [`Toolbar`]: one
 /// [`ToolbarButton::Action`] per [`Entry`] — `enabled`/`disabled_reason`
 /// carried straight through, so a button greys out for the same reason
-/// the palette's own row for the same id would.
+/// the palette's own row for the same id would — with a
+/// [`ToolbarButton::Separator`] between groups and no painted caption
+/// (every group's own name, e.g. "Font"/"Clipboard", is also a real
+/// submenu-trigger label in `crate::menu::home_items`'s own Home
+/// dropdown; painting it here too would make `click_text`/`screen_has`
+/// ambiguous between the two for every backend's own conformance
+/// driver — `home_menu_has_grouped_submenus_with_shortcut_hints` is
+/// exactly that scenario).
 ///
-/// `v1` ships with these primitives as-is: uniform-size buttons, a
-/// bracket frame with no painted caption — captions and big/small
-/// button sizing need `ToolbarButton::Group` chrome quadraui doesn't
-/// have yet (<https://github.com/JDonaghy/quadraui/issues/3253>), and
-/// hand-rolling that here would just be this crate reimplementing a
-/// widget quadraui itself ought to own.
+/// Deliberately flat rather than one [`ToolbarButton::Group`] per
+/// [`RibbonGroupView`] (the shape an earlier pass used): quadraui's own
+/// [`Toolbar::focused_index`] focus ring and [`Toolbar::activate_focused`]
+/// are documented as resolving against [`Toolbar::buttons`]'s top-level
+/// slots only — a `Group` child is "never a keyboard focus target
+/// today" per `cell_paint::draw_group_horizontal`'s own doc, and neither
+/// of quadraui's painters (GTK/macOS/Windows's shared one or the TUI
+/// cell rasteriser) passes a focus flag into their own `Group`-child
+/// paint path at all. `CalcApp` drives every ribbon interaction itself
+/// rather than through `quadraui::Interactive` (mouse hit-testing
+/// included — see `CalcApp::handle`'s own ribbon click arm), so issue
+/// #98's keyboard navigation needs every button to actually be a stop
+/// `Toolbar`'s existing plain-field API supports, which means giving up
+/// the bracket frame around each group — `ToolbarButton::Group` chrome
+/// still can't paint a caption either
+/// (<https://github.com/JDonaghy/quadraui/issues/3253>), so this isn't
+/// trading one for the other.
 ///
 /// `nerd_font_glyphs` picks [`icon_for`]'s glyph half when `true`, its
 /// ASCII fallback otherwise — resolved here rather than deferred to a
@@ -161,24 +178,34 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 /// `CalcApp::refresh`, which already threads this same flag onto
 /// `backend.set_nerd_fonts` every frame).
 pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
-    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(
-        tab.groups
-            .iter()
-            .map(|group| ToolbarButton::Group {
-                id: WidgetId::new(format!(
-                    "quadracalc-ribbon-group:{}:{}",
-                    tab.tab, group.group
-                )),
-                items: group
-                    .items
-                    .iter()
-                    .map(|entry| action_button(entry, nerd_font_glyphs))
-                    .collect(),
-                exclusive: false,
-                label: None,
-            })
-            .collect(),
-    )
+    let mut buttons = Vec::new();
+    for (i, group) in tab.groups.iter().enumerate() {
+        if i > 0 {
+            buttons.push(ToolbarButton::Separator);
+        }
+        buttons.extend(
+            group
+                .items
+                .iter()
+                .map(|entry| action_button(entry, nerd_font_glyphs)),
+        );
+    }
+    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(buttons)
+}
+
+/// Keyboard-focusable slots in `bar` — every enabled [`ToolbarButton::Action`]
+/// index into [`Toolbar::buttons`], in bar order. `CalcApp`'s own
+/// Tab/arrow-key ribbon navigation (issue #98) walks this list rather
+/// than `Toolbar`'s own (private) `enabled_item_indices`, since `CalcApp`
+/// drives the bar's `focused_index` by hand rather than through
+/// `quadraui::Interactive`.
+pub fn focus_stops(bar: &Toolbar) -> Vec<usize> {
+    bar.buttons
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches!(b, ToolbarButton::Action { enabled: true, .. }))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// One [`ToolbarButton::Action`] for `entry` — the per-button half of
@@ -374,18 +401,33 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_has_one_group_per_ribbon_group_and_one_action_per_entry() {
+    fn toolbar_has_one_action_per_entry_with_a_separator_between_groups() {
         let s = session();
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let bar = toolbar(home, false);
-        assert_eq!(bar.buttons.len(), home.groups.len());
-        for (group, button) in home.groups.iter().zip(bar.buttons.iter()) {
-            let ToolbarButton::Group { items, .. } = button else {
-                panic!("expected every top-level button to be a Group");
-            };
-            assert_eq!(items.len(), group.items.len());
-        }
+        // No `Label` anywhere — see `toolbar`'s own doc for why a
+        // painted group caption would collide with the Home menu
+        // dropdown's own same-named submenu triggers.
+        assert!(
+            !bar.buttons
+                .iter()
+                .any(|b| matches!(b, ToolbarButton::Label { .. }))
+        );
+        let actions = bar
+            .buttons
+            .iter()
+            .filter(|b| matches!(b, ToolbarButton::Action { .. }))
+            .count();
+        let entries: usize = home.groups.iter().map(|g| g.items.len()).sum();
+        assert_eq!(actions, entries);
+        // A `Separator` sits between groups, not around them.
+        let separators = bar
+            .buttons
+            .iter()
+            .filter(|b| matches!(b, ToolbarButton::Separator))
+            .count();
+        assert_eq!(separators, home.groups.len() - 1);
     }
 
     #[test]
@@ -395,12 +437,9 @@ mod tests {
         let insert = tabs.iter().find(|t| t.tab == "Insert").unwrap();
         let bar = toolbar(insert, false);
         let found = bar.buttons.iter().find_map(|b| match b {
-            ToolbarButton::Group { items, .. } => items.iter().find_map(|i| match i {
-                ToolbarButton::Action { id, enabled, .. } if id.as_str() == "insert.equation" => {
-                    Some(*enabled)
-                }
-                _ => None,
-            }),
+            ToolbarButton::Action { id, enabled, .. } if id.as_str() == "insert.equation" => {
+                Some(*enabled)
+            }
             _ => None,
         });
         assert_eq!(found, Some(false));
@@ -413,12 +452,9 @@ mod tests {
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let find_icon = |bar: &Toolbar| -> Option<String> {
             bar.buttons.iter().find_map(|b| match b {
-                ToolbarButton::Group { items, .. } => items.iter().find_map(|i| match i {
-                    ToolbarButton::Action { id, icon, .. } if id.as_str() == "home.bold" => {
-                        icon.clone()
-                    }
-                    _ => None,
-                }),
+                ToolbarButton::Action { id, icon, .. } if id.as_str() == "home.bold" => {
+                    icon.clone()
+                }
                 _ => None,
             })
         };
@@ -427,5 +463,28 @@ mod tests {
             Some("\u{f032}".to_string())
         );
         assert_eq!(find_icon(&toolbar(home, false)), Some("Bold".to_string()));
+    }
+
+    /// [`focus_stops`] lists every enabled `Action` and skips `Label`s,
+    /// `Separator`s and disabled actions — the exact slots issue #98's
+    /// own Left/Right/Tab ribbon navigation in `CalcApp` lands on.
+    #[test]
+    fn focus_stops_lists_only_enabled_actions() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let insert = tabs.iter().find(|t| t.tab == "Insert").unwrap();
+        let bar = toolbar(insert, false);
+        let stops = focus_stops(&bar);
+        assert!(!stops.is_empty());
+        for idx in &stops {
+            assert!(matches!(
+                bar.buttons[*idx],
+                ToolbarButton::Action { enabled: true, .. }
+            ));
+        }
+        let disabled_equation = bar.buttons.iter().position(|b| {
+            matches!(b, ToolbarButton::Action { id, enabled, .. } if id.as_str() == "insert.equation" && !enabled)
+        }).expect("insert.equation is disabled with no selection");
+        assert!(!stops.contains(&disabled_equation));
     }
 }

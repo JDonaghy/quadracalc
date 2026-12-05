@@ -281,3 +281,12 @@ fn gtk_ribbon_tab_strip_switches_the_active_tab() {
     let mut driver = GtkDriver::new(CalcApp::new(), W, H);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
+
+/// Issue #98's keyboard-only path to the same outcome — see
+/// `scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse`'s
+/// own doc.
+#[test]
+fn gtk_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
+}
