@@ -165,7 +165,10 @@ pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
         tab.groups
             .iter()
             .map(|group| ToolbarButton::Group {
-                id: WidgetId::new(format!("quadracalc-ribbon-group:{}:{}", tab.tab, group.group)),
+                id: WidgetId::new(format!(
+                    "quadracalc-ribbon-group:{}:{}",
+                    tab.tab, group.group
+                )),
                 items: group
                     .items
                     .iter()
@@ -419,7 +422,10 @@ mod tests {
                 _ => None,
             })
         };
-        assert_eq!(find_icon(&toolbar(home, true)), Some("\u{f032}".to_string()));
+        assert_eq!(
+            find_icon(&toolbar(home, true)),
+            Some("\u{f032}".to_string())
+        );
         assert_eq!(find_icon(&toolbar(home, false)), Some("Bold".to_string()));
     }
 }
