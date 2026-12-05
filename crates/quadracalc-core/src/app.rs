@@ -1488,18 +1488,51 @@ impl CalcApp {
         Some((tabs, toolbar))
     }
 
-    /// Dispatch one keystroke while `self.ribbon_focus` is `Some` —
-    /// `handle`'s own F6/ribbon-key block is the only caller, after
-    /// confirming that precondition. F6 and Escape leave the ribbon's
-    /// own keyboard cursor unconditionally (back to `None`, handing
-    /// focus back to the grid); everything else routes to whichever of
+    /// Whether the ribbon's own keyboard cursor (`self.ribbon_focus`)
+    /// claims this keystroke rather than letting `handle`'s own
+    /// takeover block fall through to the shortcut handlers below it
+    /// (quit, find, the command palette, Ctrl+F1, and every Ctrl/Cmd
+    /// engine shortcut like Ctrl+S/Ctrl+Z/Ctrl+B). Only the keys
     /// `Self::handle_ribbon_tab_key`/`Self::handle_ribbon_button_key`
-    /// matches `self.ribbon_focus`'s own variant. A key neither of
-    /// those recognises still returns `Reaction::Continue` — not
-    /// `Ignored` falling through to the grid below, since the ribbon
-    /// holding keyboard focus (issue #98) means a stray keystroke stays
-    /// swallowed here, the same "every key goes to it" modal shape the
-    /// command palette/pickers above already use.
+    /// actually act on are claimed: unmodified arrows, Tab/Shift+Tab,
+    /// Home/End, Enter, Space, Escape and F6. A Ctrl/Cmd/Alt chord is
+    /// never claimed, even while the ribbon holds focus — nothing in
+    /// issue #98 asks the ribbon to swallow global chords, and a real
+    /// ribbon (Excel's included) doesn't either.
+    fn ribbon_key_claims(key: &Key, modifiers: &Modifiers) -> bool {
+        if modifiers.ctrl || modifiers.cmd || modifiers.alt {
+            return false;
+        }
+        matches!(
+            key,
+            Key::Named(
+                NamedKey::Left
+                    | NamedKey::Right
+                    | NamedKey::Up
+                    | NamedKey::Down
+                    | NamedKey::Tab
+                    | NamedKey::Home
+                    | NamedKey::End
+                    | NamedKey::Enter
+                    | NamedKey::Escape
+                    | NamedKey::F(6)
+            )
+        ) || matches!(key, Key::Char(' '))
+    }
+
+    /// Dispatch one keystroke while `self.ribbon_focus` is `Some` —
+    /// `handle`'s own takeover block is the only caller, and only after
+    /// `Self::ribbon_key_claims` has already confirmed this specific key
+    /// is one the ribbon's keyboard cursor acts on. F6 and Escape leave
+    /// the ribbon's own keyboard cursor unconditionally (back to `None`,
+    /// handing focus back to the grid); everything else routes to
+    /// whichever of `Self::handle_ribbon_tab_key`/
+    /// `Self::handle_ribbon_button_key` matches `self.ribbon_focus`'s own
+    /// variant. A key neither of those recognises still returns
+    /// `Reaction::Continue` rather than falling through to the grid —
+    /// `Self::ribbon_key_claims` already filtered out anything meant to
+    /// reach a shortcut handler instead, so what's left really is just
+    /// swallowed.
     fn handle_ribbon_key(
         &mut self,
         key: &Key,
@@ -2801,7 +2834,7 @@ impl AppLogic for CalcApp {
                 self.refresh(backend);
                 return Reaction::Redraw;
             }
-            if self.ribbon_focus.is_some() {
+            if self.ribbon_focus.is_some() && Self::ribbon_key_claims(key, modifiers) {
                 return self.handle_ribbon_key(key, modifiers, backend);
             }
         }
@@ -5617,5 +5650,82 @@ mod tests {
         let reaction = app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
         assert_eq!(reaction, Reaction::Redraw);
         assert_eq!(app.ribbon_focus, None);
+    }
+
+    /// `self.ribbon_focus` being `Some` must only claim the keys the
+    /// ribbon's own keyboard cursor acts on (`Self::ribbon_key_claims`)
+    /// — every Ctrl/Cmd chord still has to fall through to `handle`'s
+    /// own shortcut handlers below the takeover block. F6 parks the
+    /// cursor on the active tab the same way
+    /// `keyboard_navigation_reaches_and_activates_a_ribbon_button` does,
+    /// and Ctrl+F1 (the ribbon-visibility toggle) must still collapse
+    /// the ribbon from there rather than being swallowed as an
+    /// unrecognised ribbon key.
+    #[test]
+    fn ribbon_focus_still_lets_ctrl_f1_toggle_the_ribbon() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+
+        let reaction = app.handle(key(NamedKey::F(6), Modifiers::default()), &mut b);
+        assert_eq!(reaction, Reaction::Redraw);
+        assert!(
+            app.ribbon_focus.is_some(),
+            "F6 should park the ribbon's own keyboard cursor"
+        );
+
+        let reaction = app.handle(
+            key(
+                NamedKey::F(1),
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            &mut b,
+        );
+        assert_eq!(
+            reaction,
+            Reaction::Redraw,
+            "Ctrl+F1 must still reach the ribbon-visibility toggle while \
+             the ribbon's own keyboard cursor is active"
+        );
+        assert_eq!(
+            app.ribbon_visible,
+            Some(false),
+            "Ctrl+F1 should have collapsed the ribbon, not been \
+             swallowed by the keyboard takeover"
+        );
+    }
+
+    /// Clicking a ribbon tab also parks `self.ribbon_focus` (`handle`'s
+    /// own tab-strip click arm), and that must not block Ctrl+Q from
+    /// reaching `Self::request_quit` afterwards — the mouse-user
+    /// counterpart to
+    /// `ribbon_focus_still_lets_ctrl_f1_toggle_the_ribbon`.
+    #[test]
+    fn ribbon_focus_from_a_click_still_lets_ctrl_q_quit() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+        app.ribbon_focus = Some(RibbonFocus::Tab(0));
+
+        let reaction = app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char('q'),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert_eq!(
+            reaction,
+            Reaction::Exit,
+            "Ctrl+Q should still quit (nothing unsaved) even while the \
+             ribbon's own keyboard cursor is parked from a click"
+        );
     }
 }
