@@ -519,3 +519,14 @@ fn tui_ribbon_tab_strip_switches_the_active_tab() {
     let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
+
+/// Issue #98's keyboard-only path to the same outcome — see
+/// `scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse`'s
+/// own doc. Same fixture width as the mouse scenario above, for the
+/// same "Developer" clears the tab strip's `ToolbarOverflow::Clip`
+/// reason.
+#[test]
+fn tui_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
+    scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
+}

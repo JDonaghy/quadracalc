@@ -1393,3 +1393,52 @@ pub fn ribbon_tab_strip_switches_the_active_tab<D: ConformanceDriver>(d: &mut D)
          Toolbar"
     );
 }
+
+/// Issue #98's own keyboard-only path to [`ribbon_tab_strip_switches_the_active_tab`]'s
+/// same outcome: no mouse at all, so a terminal/SSH session that can't
+/// confirm any-motion mouse reporting works (`JDonaghy/quadraui#3254`)
+/// can still reach every ribbon tab. Needs a blank `CalcApp::new()` as
+/// its fixture, with the ribbon showing and wide enough to not need to
+/// scroll the tab strip — same precondition as the mouse scenario this
+/// mirrors.
+///
+/// F6 is this app's own entry point into the ribbon's own keyboard
+/// cursor (`CalcApp::ribbon_focus`). Right is pressed one tab at a time
+/// (rather than a fixed count) and checked after every press, since
+/// `ribbon_tabs` carries every contextual tab the catalog places
+/// anything under (Table Design, PivotTable Design, ...) alongside the
+/// curated ones `ribbon_tab_strip_switches_the_active_tab` counted —
+/// Developer's own index among them isn't a fixed offset from
+/// whichever tab `CalcApp::resolved_ribbon_active_tab` starts on.
+pub fn ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse<D: ConformanceDriver>(d: &mut D) {
+    assert!(
+        !d.screen_has("Button (Form Control)"),
+        "Developer's own Controls group shouldn't be showing before \
+         any navigation"
+    );
+
+    d.press_named(NamedKey::F(6));
+    let mut reached = false;
+    for _ in 0..40 {
+        if d.screen_has("Button (Form Control)") {
+            reached = true;
+            break;
+        }
+        d.press_named(NamedKey::Right);
+    }
+    assert!(
+        reached,
+        "F6 then repeated Right should eventually land the ribbon's \
+         own keyboard cursor on Developer and swap in its Toolbar, \
+         exactly like clicking it would"
+    );
+
+    // Escape leaves the ribbon's own keyboard cursor without touching
+    // which tab is active — the Toolbar painted above stays on screen.
+    d.press_named(NamedKey::Escape);
+    assert!(
+        d.screen_has("Button (Form Control)"),
+        "leaving the ribbon's keyboard focus shouldn't itself switch \
+         the active tab back"
+    );
+}

@@ -39,8 +39,8 @@ use quadraui::{
     FindReplaceEvent, FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit,
     Modifiers, MouseButton, NamedKey, Point, PointerKind, PointerShape, Reaction, Rect,
     RoutedEvent, ScreenLayout, SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface,
-    TabBar, TabBarHit, TextField, ToolbarHit, ToolbarHoverTracker, UiEvent, WidgetId,
-    resolve_bar_height,
+    TabBar, TabBarHit, TextField, ToolbarButton, ToolbarHit, ToolbarHoverTracker, UiEvent,
+    WidgetId, resolve_bar_height,
 };
 use serde_json::{Value, json};
 
@@ -216,6 +216,17 @@ pub struct CalcApp {
     /// highlight — see issue #98 for the keyboard-only fallback this
     /// deliberately doesn't gate on.
     ribbon_hover: ToolbarHoverTracker,
+    /// The ribbon's own keyboard cursor (issue #98) — `None` whenever
+    /// the ribbon doesn't hold keyboard focus, so every mouse-driven
+    /// ribbon interaction (clicking a tab or a button) and every
+    /// shortcut elsewhere in `handle` keeps working exactly as before
+    /// this field existed. F6 (outside an active edit) sets it to
+    /// [`RibbonFocus::Tab`] on the active tab, mirroring `self.app_menu`'s
+    /// own "closed until summoned" shape; Escape, or running a button's
+    /// command, is the only thing that can clear the `Button` variant
+    /// back out — see `Self::handle_ribbon_key` for the one place that
+    /// reads and writes this.
+    ribbon_focus: Option<RibbonFocus>,
     /// The find/replace panel while it's open — see `crate::find`.
     find: Option<FindBar>,
     /// The open find panel's matches on the active sheet, in reading
@@ -290,6 +301,27 @@ enum QuitThen {
     /// surfaced through `CalcApp::close_or_confirm` and
     /// `crate::ui_requests::drain`.
     Reissue { id: String, params: Value },
+}
+
+/// Where the ribbon's own keyboard cursor sits — [`CalcApp::ribbon_focus`]'s
+/// payload (issue #98). The two regions a mouse click can already land
+/// on (`CalcApp::handle`'s own ribbon arm: the tab strip, or the active
+/// tab's `Toolbar`) each get their own index space, since they're
+/// different widgets with different lengths; `Self::handle_ribbon_key`
+/// is the one place that moves between them (Down/Up) or within one
+/// (Left/Right/Tab/Shift+Tab).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RibbonFocus {
+    /// Index into `self.view.ribbon_tabs` the tab strip's own cursor
+    /// sits on — not necessarily `self.ribbon_active_tab`'s own index,
+    /// though every move here re-resolves `ribbon_active_tab` to match
+    /// (Left/Right previews a tab's `Toolbar` live, the same way a
+    /// mouse click already does).
+    Tab(usize),
+    /// Index into the active tab's own `ribbon::toolbar(..)` output
+    /// (`Toolbar::buttons`) the toolbar's own cursor sits on — always
+    /// one of `ribbon::focus_stops`' own entries.
+    Button(usize),
 }
 
 /// Everything `render` needs, rebuilt after every command or cursor move.
@@ -439,6 +471,7 @@ impl CalcApp {
             ribbon_visible: None,
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
+            ribbon_focus: None,
             find: None,
             find_hits: Vec::new(),
             context_menu: None,
@@ -1455,6 +1488,167 @@ impl CalcApp {
         Some((tabs, toolbar))
     }
 
+    /// Dispatch one keystroke while `self.ribbon_focus` is `Some` —
+    /// `handle`'s own F6/ribbon-key block is the only caller, after
+    /// confirming that precondition. F6 and Escape leave the ribbon's
+    /// own keyboard cursor unconditionally (back to `None`, handing
+    /// focus back to the grid); everything else routes to whichever of
+    /// `Self::handle_ribbon_tab_key`/`Self::handle_ribbon_button_key`
+    /// matches `self.ribbon_focus`'s own variant. A key neither of
+    /// those recognises still returns `Reaction::Continue` — not
+    /// `Ignored` falling through to the grid below, since the ribbon
+    /// holding keyboard focus (issue #98) means a stray keystroke stays
+    /// swallowed here, the same "every key goes to it" modal shape the
+    /// command palette/pickers above already use.
+    fn handle_ribbon_key(
+        &mut self,
+        key: &Key,
+        modifiers: &Modifiers,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        if matches!(key, Key::Named(NamedKey::F(6))) && *modifiers == Modifiers::default()
+            || matches!(key, Key::Named(NamedKey::Escape))
+        {
+            self.ribbon_focus = None;
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        match self.ribbon_focus {
+            Some(RibbonFocus::Tab(idx)) => self.handle_ribbon_tab_key(idx, key, backend),
+            Some(RibbonFocus::Button(idx)) => {
+                self.handle_ribbon_button_key(idx, key, modifiers, backend)
+            }
+            None => Reaction::Continue,
+        }
+    }
+
+    /// Left/Right move `idx` (an index into `self.view.ribbon_tabs`) one
+    /// step, clamped rather than wrapped — the same clamp
+    /// `TabBar::handle_key_routed` itself uses for its own Left/Right —
+    /// and immediately re-resolve `self.ribbon_active_tab` to match, the
+    /// same live-preview-on-arrow behaviour a mouse click already gets
+    /// (`handle`'s own ribbon tab-strip click arm). Down or Enter move
+    /// into the now-active tab's own `Toolbar`, landing on its first
+    /// [`ribbon::focus_stops`] entry — a tab with no enabled button at
+    /// all (never true for a real catalog tab, but not assumed) leaves
+    /// the cursor on the tab strip rather than panicking.
+    fn handle_ribbon_tab_key(
+        &mut self,
+        idx: usize,
+        key: &Key,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        let len = self.view.ribbon_tabs.len();
+        if len == 0 {
+            return Reaction::Continue;
+        }
+        match key {
+            Key::Named(NamedKey::Left) => {
+                let next = idx.saturating_sub(1);
+                self.ribbon_focus = Some(RibbonFocus::Tab(next));
+                self.ribbon_active_tab = self.view.ribbon_tabs.get(next).map(|t| t.tab);
+            }
+            Key::Named(NamedKey::Right) => {
+                let next = (idx + 1).min(len - 1);
+                self.ribbon_focus = Some(RibbonFocus::Tab(next));
+                self.ribbon_active_tab = self.view.ribbon_tabs.get(next).map(|t| t.tab);
+            }
+            Key::Named(NamedKey::Down) | Key::Named(NamedKey::Enter) => {
+                let first_stop = self
+                    .view
+                    .ribbon_tabs
+                    .get(idx)
+                    .map(|tab| ribbon::toolbar(tab, self.nerd_font_glyphs))
+                    .and_then(|bar| ribbon::focus_stops(&bar).first().copied());
+                match first_stop {
+                    Some(first) => self.ribbon_focus = Some(RibbonFocus::Button(first)),
+                    None => return Reaction::Continue,
+                }
+            }
+            _ => return Reaction::Continue,
+        }
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
+    /// Left/Right (and Tab/Shift+Tab, the same alias quadraui's own
+    /// `Toolbar` module doc describes: "the host advances
+    /// `Toolbar::focused_index` with Tab/Shift-Tab") move `idx` among
+    /// the active tab's own [`ribbon::focus_stops`], clamped at either
+    /// end rather than wrapped. Home/End jump to the first/last stop.
+    /// Up leaves the toolbar body back to the tab strip, landing on the
+    /// active tab itself. Enter/Space run the focused button's own
+    /// catalog command through [`CalcApp::run_command_id`] — the same
+    /// dispatch a click on it already uses — and leave `self.ribbon_focus`
+    /// untouched so a repeated Enter (or a following arrow key) keeps
+    /// working without needing F6 again.
+    fn handle_ribbon_button_key(
+        &mut self,
+        idx: usize,
+        key: &Key,
+        modifiers: &Modifiers,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        let Some(tab_name) = self.resolved_ribbon_active_tab() else {
+            return Reaction::Continue;
+        };
+        if matches!(key, Key::Named(NamedKey::Up)) {
+            let tab_idx = self
+                .view
+                .ribbon_tabs
+                .iter()
+                .position(|t| t.tab == tab_name)
+                .unwrap_or(0);
+            self.ribbon_focus = Some(RibbonFocus::Tab(tab_idx));
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        let Some(tab) = self.view.ribbon_tabs.iter().find(|t| t.tab == tab_name) else {
+            return Reaction::Continue;
+        };
+        let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+        let stops = ribbon::focus_stops(&bar);
+        if stops.is_empty() {
+            return Reaction::Continue;
+        }
+        let pos = stops.iter().position(|&s| s == idx).unwrap_or(0);
+        match key {
+            Key::Named(NamedKey::Left) => {
+                self.ribbon_focus = Some(RibbonFocus::Button(stops[pos.saturating_sub(1)]));
+            }
+            Key::Named(NamedKey::Right) => {
+                self.ribbon_focus =
+                    Some(RibbonFocus::Button(stops[(pos + 1).min(stops.len() - 1)]));
+            }
+            Key::Named(NamedKey::Tab) if modifiers.shift => {
+                self.ribbon_focus = Some(RibbonFocus::Button(stops[pos.saturating_sub(1)]));
+            }
+            Key::Named(NamedKey::Tab) => {
+                self.ribbon_focus =
+                    Some(RibbonFocus::Button(stops[(pos + 1).min(stops.len() - 1)]));
+            }
+            Key::Named(NamedKey::Home) => {
+                self.ribbon_focus = Some(RibbonFocus::Button(stops[0]));
+            }
+            Key::Named(NamedKey::End) => {
+                self.ribbon_focus = Some(RibbonFocus::Button(
+                    *stops.last().expect("checked non-empty above"),
+                ));
+            }
+            Key::Named(NamedKey::Enter) | Key::Char(' ') => {
+                return match bar.buttons.get(idx) {
+                    Some(ToolbarButton::Action {
+                        id, enabled: true, ..
+                    }) => self.run_command_id(id.as_str(), backend),
+                    _ => Reaction::Continue,
+                };
+            }
+            _ => return Reaction::Continue,
+        }
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
     /// `(row_height, col_width)` to write onto `CellGrid::default_row_height`/
     /// `CellGrid::default_col_width`, derived from the backend's own
     /// chrome metrics. Those fields are raw surface-native
@@ -2122,19 +2316,30 @@ impl AppLogic for CalcApp {
             && let Some((tabs_rect, toolbar_rect)) = self.ribbon_rects(backend)
         {
             let active = self.resolved_ribbon_active_tab();
+            // `self.ribbon_focus` (issue #98) paints as a real focus
+            // ring on whichever of the two widgets below currently owns
+            // the ribbon's own keyboard cursor — `TabChrome::focused_index`
+            // for the tab strip, `Toolbar::focused_index` for the active
+            // tab's own body — both already-supported plain fields, not
+            // anything this crate had to teach either widget to paint.
+            let mut strip = ribbon::tab_strip(&self.view.ribbon_tabs, active.unwrap_or(""));
+            if let Some(RibbonFocus::Tab(idx)) = self.ribbon_focus {
+                strip.chrome = strip.chrome.with_focused_index(Some(idx));
+            }
             layout.push(Surface::Widget {
                 rect: tabs_rect,
-                widget: Box::new(ribbon::tab_strip(
-                    &self.view.ribbon_tabs,
-                    active.unwrap_or(""),
-                )),
+                widget: Box::new(strip),
             });
             if let Some(tab) =
                 active.and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
             {
+                let mut bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+                if let Some(RibbonFocus::Button(idx)) = self.ribbon_focus {
+                    bar = bar.with_focused_index(Some(idx));
+                }
                 layout.push(Surface::Widget {
                     rect: toolbar_rect,
-                    widget: Box::new(ribbon::toolbar(tab, self.nerd_font_glyphs)),
+                    widget: Box::new(bar),
                 });
             }
         }
@@ -2373,6 +2578,20 @@ impl AppLogic for CalcApp {
         if self.context_menu.is_some() {
             return self.handle_context_menu_event(&event, backend);
         }
+        // Any mouse click takes real focus away from the ribbon's own
+        // keyboard cursor (`self.ribbon_focus`, issue #98) — cleared
+        // unconditionally here rather than in every click handler below
+        // (grid, formula bar, menu bar, the ribbon's own tab-strip/
+        // toolbar click arm) individually. The ribbon's own click arm
+        // sets it right back a few lines down when the click actually
+        // landed on the ribbon, mirroring quadraui's own Toolbar/TabBar
+        // "a click parks the keyboard cursor on what it activated"
+        // convention; every other click leaves it cleared, so a
+        // following arrow key reaches the grid/formula bar instead of
+        // resuming a stale ribbon navigation.
+        if matches!(event, UiEvent::MouseDown { .. }) {
+            self.ribbon_focus = None;
+        }
         // The menu bar takes priority over everything below — Alt+key
         // mnemonics and in-dropdown arrow/Enter navigation must work no
         // matter what else is focused, the same precedence `quadraui`'s
@@ -2447,6 +2666,15 @@ impl AppLogic for CalcApp {
                     // newly active one would highlight a button the
                     // pointer was never actually over.
                     self.ribbon_hover.clear();
+                    // Parks the ribbon's own keyboard cursor on the tab
+                    // just clicked — the same click-then-keyboard
+                    // continuity `Toolbar`'s own contract gives a
+                    // button click (quadraui's own doc: "a click parks
+                    // the keyboard cursor on what it activated") — so a
+                    // following arrow/Enter (issue #98) picks up right
+                    // where the mouse left off instead of needing F6
+                    // again.
+                    self.ribbon_focus = Some(RibbonFocus::Tab(i));
                 }
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -2461,11 +2689,20 @@ impl AppLogic for CalcApp {
                         .layout_primitive(toolbar_rect, &bar)
                         .hit_test(local_x, local_y)
                     {
-                        ToolbarHit::Button(id) => Some(id.as_str().to_string()),
+                        ToolbarHit::Button(id) => bar
+                            .buttons
+                            .iter()
+                            .position(
+                                |b| matches!(b, ToolbarButton::Action { id: bid, .. } if *bid == id),
+                            )
+                            .map(|idx| (idx, id.as_str().to_string())),
                         _ => None,
                     }
                 });
-                if let Some(id) = hit {
+                if let Some((idx, id)) = hit {
+                    // Same click-then-keyboard continuity as the
+                    // tab-strip arm above.
+                    self.ribbon_focus = Some(RibbonFocus::Button(idx));
                     return self.run_command_id(&id, backend);
                 }
                 self.refresh(backend);
@@ -2514,6 +2751,58 @@ impl AppLogic for CalcApp {
             };
             if changed {
                 return Reaction::Redraw;
+            }
+        }
+        // Collapsing the ribbon (View › Ribbon, Ctrl+F1) while its own
+        // keyboard cursor is live would otherwise leave `self.ribbon_focus`
+        // `Some` with nothing on screen for it to name — every key would
+        // still take the takeover branch below, swallowed for no visible
+        // reason. `Self::ribbon_rects` is the one check `render`'s own
+        // ribbon `Surface`s and `handle`'s own click routing already
+        // agree on for "is the ribbon showing this frame", so this uses
+        // it too rather than re-deriving the same fact.
+        if self.ribbon_rects(backend).is_none() {
+            self.ribbon_focus = None;
+        }
+        // F6 is this app's own entry point into the ribbon's own
+        // keyboard cursor (`self.ribbon_focus`) — issue #98's "mandatory
+        // degradation path" for a backend that can't report any-motion
+        // mouse hover at all (`JDonaghy/quadraui#3254`), repurposing
+        // Excel's real "move focus to the next pane" key as a simple
+        // ribbon/grid toggle since quadracalc has no other keyboard-
+        // focusable chrome pane for F6 to otherwise cycle through.
+        // Checked after the menu bar (Alt mnemonics always win, same
+        // guard as the ribbon's own click handling above) and after the
+        // ribbon's own mouse click arm, so a click still parks the
+        // cursor the way the comment above it describes. Once
+        // `self.ribbon_focus` is `Some`, every key here routes through
+        // `Self::handle_ribbon_key` rather than falling through to the
+        // grid/formula bar below — a soft takeover, the same shape the
+        // palette/pickers above give themselves, so "every ribbon
+        // action must be fully reachable with mouse absent" holds for
+        // every key, not just the ones this match recognises.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && !self.menu_dropdown_open()
+            && self.ribbon_rects(backend).is_some()
+            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+        {
+            if self.ribbon_focus.is_none()
+                && matches!(key, Key::Named(NamedKey::F(6)))
+                && *modifiers == Modifiers::default()
+            {
+                let idx = self
+                    .view
+                    .ribbon_tabs
+                    .iter()
+                    .position(|t| Some(t.tab) == self.resolved_ribbon_active_tab())
+                    .unwrap_or(0);
+                self.ribbon_focus = Some(RibbonFocus::Tab(idx));
+                self.refresh(backend);
+                return Reaction::Redraw;
+            }
+            if self.ribbon_focus.is_some() {
+                return self.handle_ribbon_key(key, modifiers, backend);
             }
         }
         // Ctrl+Q (Cmd+Q on macOS) quits, asking first when there are
@@ -5241,5 +5530,92 @@ mod tests {
             serde_json::Value::Bool(true),
             "clicking Bold on the ribbon should run home.bold against the active cell"
         );
+    }
+
+    /// Issue #98's own keyboard-only path to the outcome
+    /// `clicking_a_ribbon_button_runs_its_catalog_command` reaches with
+    /// a mouse: F6 parks `self.ribbon_focus` on the active tab, Down
+    /// steps into its own `Toolbar`, Right walks to `home.bold` (Home's
+    /// own group order isn't this test's concern), and Enter runs it —
+    /// verified the same way, against the engine's own state, since the
+    /// actual command here changes a cell's style rather than its text.
+    #[test]
+    fn keyboard_navigation_reaches_and_activates_a_ribbon_button() {
+        let mut app = CalcApp::new();
+        let mut b = TuiBackend::new();
+        b.begin_frame(Viewport::new(200.0, 24.0, 1.0));
+        app.setup(&mut b);
+        app.ribbon_active_tab = Some("Home");
+        app.refresh(&mut b);
+
+        let home_idx = app
+            .view
+            .ribbon_tabs
+            .iter()
+            .position(|t| t.tab == "Home")
+            .expect("Home should be a ribbon tab");
+
+        let reaction = app.handle(key(NamedKey::F(6), Modifiers::default()), &mut b);
+        assert_eq!(reaction, Reaction::Redraw);
+        assert_eq!(app.ribbon_focus, Some(RibbonFocus::Tab(home_idx)));
+
+        app.handle(key(NamedKey::Down, Modifiers::default()), &mut b);
+        assert!(
+            matches!(app.ribbon_focus, Some(RibbonFocus::Button(_))),
+            "Down from the tab strip should move into the Home toolbar's \
+             own first focus stop"
+        );
+
+        let tab = app
+            .view
+            .ribbon_tabs
+            .iter()
+            .find(|t| t.tab == "Home")
+            .unwrap()
+            .clone();
+        let bar = ribbon::toolbar(&tab, false);
+        let bold_idx = bar
+            .buttons
+            .iter()
+            .position(
+                |btn| matches!(btn, ToolbarButton::Action { id, .. } if id.as_str() == "home.bold"),
+            )
+            .expect("home.bold is a Home ribbon button");
+        for _ in 0..bar.buttons.len() {
+            if app.ribbon_focus == Some(RibbonFocus::Button(bold_idx)) {
+                break;
+            }
+            app.handle(key(NamedKey::Right, Modifiers::default()), &mut b);
+        }
+        assert_eq!(
+            app.ribbon_focus,
+            Some(RibbonFocus::Button(bold_idx)),
+            "Right should eventually walk the ribbon's own keyboard \
+             cursor onto home.bold"
+        );
+
+        let before = app.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        assert_ne!(
+            before["style"]["font"]["bold"],
+            serde_json::Value::Bool(true),
+            "A1 should start out not bold"
+        );
+
+        let reaction = app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(reaction, Reaction::Redraw);
+
+        let after = app.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        assert_eq!(
+            after["style"]["font"]["bold"],
+            serde_json::Value::Bool(true),
+            "Enter on the focused ribbon button should run home.bold, \
+             same as clicking it"
+        );
+
+        // Escape leaves the ribbon's own keyboard cursor, handing focus
+        // back to the grid.
+        let reaction = app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
+        assert_eq!(reaction, Reaction::Redraw);
+        assert_eq!(app.ribbon_focus, None);
     }
 }
