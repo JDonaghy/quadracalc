@@ -290,3 +290,21 @@ fn gtk_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
     let mut driver = GtkDriver::new(CalcApp::new(), W, H);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
+
+/// Much wider than the shared `W` above: GTK measures button labels in
+/// real pixels rather than TUI's fixed-width cells, and every group
+/// ahead of Insert's own Cell Controls group (Tables, Illustrations,
+/// Charts, Sparklines, Filters, Links, Comments, Text, Symbols) needs
+/// several thousand pixels to clear the toolbar's own
+/// `ToolbarOverflow::Clip` layout.
+#[test]
+fn gtk_ribbon_button_click_runs_the_correct_command_id() {
+    let mut driver = GtkDriver::new(CalcApp::new(), 6000, H);
+    scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
+}
+
+#[test]
+fn gtk_disabled_ribbon_button_refuses_to_run() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
+}

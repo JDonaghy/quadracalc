@@ -1442,3 +1442,94 @@ pub fn ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse<D: ConformanceDriv
          the active tab back"
     );
 }
+
+/// Clicking a ribbon button runs the exact catalog command its id names
+/// — issue #99's own scenario, alongside #95's tab-switch coverage above.
+///
+/// Reaches Insert's own Toolbar through F6 then one `Right` first —
+/// issue #98's own keyboard path, not a click on the ribbon tab-strip's
+/// own "Insert" label: that label is also a curated `crate::menu::TABS`
+/// name, so `click_text("Insert")` would be ambiguous with the
+/// always-visible menu bar's own same-named tab, which paints first and
+/// so wins the ambiguity (see `ribbon_tab_strip_switches_the_active_tab`'s
+/// own doc) — opening the *menu's* Insert dropdown instead of switching
+/// the ribbon tab. The button click this scenario actually means to
+/// exercise is the real mouse `click_text` below, on "Checkbox" — a
+/// label with no menu-bar counterpart at all.
+///
+/// "Checkbox" (`insert.checkbox`, Insert's own Cell Controls group)
+/// rather than a formatting toggle like Bold: `ToolbarButton::Action`'s
+/// enabled/hover/pressed highlighting is colour alone
+/// (`theme.hover_bg`/`theme.selected_bg`), nothing
+/// `FrameInventory::text_runs` carries (see `tests/ribbon_hover.rs`'s
+/// own doc), so a formatting button's own effect never paints as text a
+/// generic driver's `screen_has` could see at all. Checkbox's effect
+/// does: with no explicit range it defaults to the active cell, and an
+/// empty cell under a checkbox becomes `FALSE`
+/// (`gridcraft_engine::cmd::extra`'s own `checkbox` handler, its own doc:
+/// "empty ones become FALSE") — committed through the engine the same
+/// way the keyboard/palette paths would, so "FALSE" landing in A1 is
+/// proof this exact id ran, not merely that some command did. Needs a
+/// blank `CalcApp::new()` as its fixture, with the ribbon showing by
+/// default and wide enough that Insert's own Cell Controls group clears
+/// the toolbar's own `ToolbarOverflow::Clip` layout.
+pub fn ribbon_button_click_runs_the_correct_command_id<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    ConformanceDriver::press_named(d, NamedKey::F(6)); // ribbon_focus = Tab(Home)
+    ConformanceDriver::press_named(d, NamedKey::Right); // -> Tab(Insert), and Insert becomes active
+
+    d.click_text("Checkbox");
+    assert!(
+        d.screen_has("FALSE"),
+        "clicking the Checkbox ribbon button should run insert.checkbox \
+         against the active cell, turning its empty value into FALSE — \
+         proof the ribbon button ran this exact id and not some other \
+         command"
+    );
+}
+
+/// A disabled ribbon button — greyed via the same `Entry::disabled_reason`
+/// the command palette shows for the same id
+/// (`crate::ribbon::action_button`) — refuses to run when clicked:
+/// quadraui's own `Toolbar::hit_test` skips a disabled `Action`
+/// altogether (returns `ToolbarHit::Empty`), so `CalcApp::handle`'s own
+/// ribbon click arm never reaches `run_command_id` for it at all.
+///
+/// "Properties" (`control.format`, Developer's own Controls group)
+/// rather than one of Insert's own disabled rows (`insert.equation`,
+/// used by `palette.rs`'s own unit tests): "Insert" is also a curated
+/// `crate::menu::TABS` name, so clicking its ribbon tab-strip label
+/// would be ambiguous with the always-visible menu bar's own same-named
+/// tab (see `ribbon_tab_strip_switches_the_active_tab`'s own doc) —
+/// "Developer" has no such menu-bar counterpart. `control.format`'s own
+/// required `id` field (no control exists on a blank workbook, and
+/// nothing here can supply one) disables it unconditionally — the same
+/// `unsuppliable_params` classification `palette.rs`'s own tests already
+/// cover directly against the engine. If it ran anyway, the engine's own
+/// `control.format: missing \`id\`` error (`gridcraft_engine::cmd::
+/// controls::find`) would land in the status bar; its absence is this
+/// scenario's proof the click never reached the command at all. Needs a
+/// blank `CalcApp::new()` as its fixture.
+pub fn disabled_ribbon_button_refuses_to_run<D: ConformanceDriver>(d: &mut D) {
+    d.click_text("Developer");
+    assert!(
+        d.screen_has("Properties"),
+        "Developer's own Controls group should show the disabled \
+         \"Properties\" button (control.format) once its tab is active"
+    );
+
+    d.click_text("Properties");
+    assert!(
+        !d.screen_has("missing"),
+        "clicking a disabled ribbon button must not reach \
+         run_command_id at all — Toolbar::hit_test skips a disabled \
+         Action outright, so control.format's own missing-`id` error \
+         should never surface"
+    );
+    assert!(
+        d.screen_has("Properties"),
+        "the Developer tab's own Toolbar should still be on screen \
+         afterward — nothing should have closed or switched tabs"
+    );
+}

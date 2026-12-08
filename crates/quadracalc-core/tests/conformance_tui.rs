@@ -530,3 +530,22 @@ fn tui_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
     let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
+
+/// Wide enough that Insert's own Cell Controls group ("Checkbox", the
+/// scenario's own target) clears the toolbar's own
+/// `ToolbarOverflow::Clip` layout — every group ahead of it (Tables,
+/// Illustrations, Charts, Sparklines, Filters, Links, Comments, Text,
+/// Symbols) already runs past column 700.
+#[test]
+fn tui_ribbon_button_click_runs_the_correct_command_id() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 900, 20);
+    scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
+}
+
+/// Same 110-wide fixture as the tab-strip scenarios above: "Developer"
+/// needs it to clear the tab strip's own `ToolbarOverflow::Clip` layout.
+#[test]
+fn tui_disabled_ribbon_button_refuses_to_run() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
+    scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
+}

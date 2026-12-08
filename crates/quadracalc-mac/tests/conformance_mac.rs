@@ -290,3 +290,18 @@ fn mac_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
+
+/// Much wider than the shared `W` above — see `quadracalc-gtk`'s own
+/// `conformance_gtk.rs` doc at its matching test for why (both
+/// backends measure in real pixels, not TUI's fixed-width cells).
+#[test]
+fn mac_ribbon_button_click_runs_the_correct_command_id() {
+    let mut driver = MacDriver::new(CalcApp::new(), 6000, H);
+    scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
+}
+
+#[test]
+fn mac_disabled_ribbon_button_refuses_to_run() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
+}
