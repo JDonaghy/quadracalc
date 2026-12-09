@@ -946,6 +946,7 @@ impl CalcApp {
         Cell {
             text,
             style: cell_style::from_engine(cell.get("style")),
+            ..Cell::default()
         }
     }
 
@@ -2369,6 +2370,17 @@ impl AppLogic for CalcApp {
                 let mut bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
                 if let Some(RibbonFocus::Button(idx)) = self.ribbon_focus {
                     bar = bar.with_focused_index(Some(idx));
+                }
+                // `self.ribbon_hover` (issue #97) tracks the hovered
+                // button only as a `WidgetId` — `Toolbar::hovered_index`
+                // (quadraui#3287) wants a slot index instead, the same
+                // id-to-index resolution `handle`'s own click arm already
+                // does for this tab's flat `ToolbarButton::Action` list.
+                if let Some(hovered) = self.ribbon_hover.hovered_id() {
+                    let idx = bar.buttons.iter().position(
+                        |b| matches!(b, ToolbarButton::Action { id, .. } if id == hovered),
+                    );
+                    bar = bar.with_hovered_index(idx);
                 }
                 layout.push(Surface::Widget {
                     rect: toolbar_rect,

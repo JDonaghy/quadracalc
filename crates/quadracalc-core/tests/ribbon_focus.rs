@@ -11,19 +11,10 @@
 //! could ever see. A `TuiDriver`-only test for that reason, not a
 //! generic one.
 //!
-//! Mouse *hover* is the sibling case issue #99 also asks for, and it
-//! has no equivalent here: `tests/ribbon_hover.rs`'s own doc already
-//! notes `CalcApp::handle`'s hover routing only ever claims the event
-//! for a `Reaction::Redraw` (`self.ribbon_hover: ToolbarHoverTracker`) —
-//! `app.rs`'s own `render` pushes the ribbon's `Toolbar` as a plain
-//! `Surface::Widget` with no `hovered_id` wired in at all, and
-//! `quadraui::Toolbar` has no host-driven `hovered_index` field a
-//! `CalcApp`-shaped app (one that drives the ribbon itself rather than
-//! through `quadraui::Interactive`/`AppLogic::frame_tree`, per
-//! `crate::ribbon::toolbar`'s own doc) could set the way it already
-//! sets `focused_index`. So, unlike keyboard focus, a mouse hover over a
-//! ribbon button paints no highlight at all today — a real gap, tracked
-//! upstream rather than worked around here.
+//! Mouse *hover*'s own highlight is the sibling case issue #99 also
+//! asked for — see `tests/ribbon_hover_highlight.rs` for that coverage,
+//! added once `Toolbar::hovered_index` (quadraui#3287) gave `render` a
+//! host-driven field to set, the same shape as `focused_index` above.
 
 use quadraui::NamedKey;
 use quadraui::tui::testing::TuiDriver;

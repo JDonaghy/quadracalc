@@ -11,16 +11,11 @@
 //! `Reaction::Redraw` on every hover change on its own, which would mask
 //! whether `CalcApp::handle`'s own routing — the thing this issue adds —
 //! actually claimed the event. Calling `handle` directly isolates that.
-//! Not a `ConformanceDriver` test: nothing paints differently on hover
-//! yet. quadraui's own ambient hover highlight for a `Toolbar` resolves
-//! a painted sub-part back to a button id through the *undegraded*
-//! `Toolbar::buttons` list, which no longer matches once the bar's own
-//! `GroupDegradeTier` flattens groups to fit — true of every ribbon tab
-//! here wide enough to need it — so there is no `screen_has`-visible
-//! effect yet for a generic driver to assert on (tracked upstream in
-//! quadraui; this crate can't paint around a widget-contract primitive
-//! per this repo's own `CLAUDE.md`). This test covers the `Reaction`
-//! `handle` itself returns from the routing this issue adds.
+//! Not a `ConformanceDriver` test: this only covers the `Reaction`
+//! `handle` itself returns from the routing this issue adds, not the
+//! highlight painting a hovered button — see `tests/ribbon_hover_
+//! highlight.rs` for that, once `Toolbar::hovered_index` (issue #108,
+//! quadraui#3287) gave `render` a field to paint it from.
 
 use quadraui::tui::testing::TuiDriver;
 use quadraui::{AppLogic, ButtonMask, Point, Reaction, UiEvent};
