@@ -40,7 +40,14 @@ use crate::palette::{self, Entry};
 /// Layout, Review, Draw, Automate, Developer, and the chart/table/pivot
 /// tabs that only exist once their object is selected) are left out of
 /// this first pass rather than shown mostly disabled.
-const TABS: &[(&str, &str)] = &[
+///
+/// `pub(crate)` rather than private: [`crate::ribbon::ribbon_tabs`]
+/// curates its own tab list down to this exact same set, so the ribbon's
+/// tab strip and this dropdown menu bar never disagree about what "the
+/// tabs" are. [`crate::ribbon`] only reads the name half of each pair —
+/// its own tab strip paints the plain catalog name, not this struct's
+/// `&`-mnemonic menu label.
+pub(crate) const TABS: &[(&str, &str)] = &[
     ("File", "&File"),
     ("Home", "&Home"),
     ("Insert", "&Insert"),

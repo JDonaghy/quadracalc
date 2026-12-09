@@ -276,18 +276,27 @@ fn gtk_one_wheel_notch_scrolls_three_rows() {
     scenarios::one_wheel_notch_scrolls_three_rows(&mut driver);
 }
 
+/// Much wider than the shared `W` above: GTK measures button labels in
+/// real pixels rather than TUI's fixed-width cells, and Insert's own
+/// Cell Controls group ("Checkbox", the scenario's own target) sits
+/// behind every group ahead of it (Tables, Illustrations, Charts,
+/// Sparklines, Filters, Links, Comments, Text, Symbols), which needs
+/// several thousand pixels to clear the toolbar's own
+/// `ToolbarOverflow::Clip` layout — same reasoning as
+/// `gtk_ribbon_button_click_runs_the_correct_command_id` below.
 #[test]
 fn gtk_ribbon_tab_strip_switches_the_active_tab() {
-    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    let mut driver = GtkDriver::new(CalcApp::new(), 6000, H);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
 
 /// Issue #98's keyboard-only path to the same outcome — see
 /// `scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse`'s
-/// own doc.
+/// own doc. Same wide fixture as the mouse scenario above, for the same
+/// "Checkbox" clears the toolbar's own `ToolbarOverflow::Clip` reason.
 #[test]
 fn gtk_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
-    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    let mut driver = GtkDriver::new(CalcApp::new(), 6000, H);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
 
@@ -303,8 +312,11 @@ fn gtk_ribbon_button_click_runs_the_correct_command_id() {
     scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
 }
 
+/// Same wide fixture as the scenarios above: "Equation" (Insert's own
+/// Symbols group) needs it to clear the toolbar's own
+/// `ToolbarOverflow::Clip` layout.
 #[test]
 fn gtk_disabled_ribbon_button_refuses_to_run() {
-    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    let mut driver = GtkDriver::new(CalcApp::new(), 6000, H);
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }

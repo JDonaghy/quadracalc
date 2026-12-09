@@ -16,9 +16,21 @@
 //! (catalog order, a separator between groups) and
 //! [`crate::menu::home_items`] does the same for Home specifically, each
 //! wrapped in its own submenu. [`ribbon_tabs`] generalises both into one
-//! `(tab, group)` grouping across every tab the catalog places an entry
-//! under, in the order each tab (then each group within it) is first
-//! encountered — catalog order, same as both menu groupers preserve.
+//! `(tab, group)` grouping, in the order each tab (then each group
+//! within it) is first encountered — catalog order, same as both menu
+//! groupers preserve.
+//!
+//! [`ribbon_tabs`] only ever surfaces [`crate::menu::TABS`]'s own
+//! curated set (File, Home, Insert, Formulas, Data, View) — the same
+//! list [`crate::menu::menus`] builds the dropdown bar from — rather
+//! than every tab the catalog places *any* entry under. Developer stays
+//! off by default (matching Excel's own default), and Page Layout,
+//! Review, Draw and Automate stay out because no catalog command is
+//! wired under them yet, same reasoning `crate::menu`'s own doc gives.
+//! The object-contextual tabs (Table Design, Chart Design, PivotTable
+//! Analyze/Design) are future work: showing them only once their object
+//! is selected needs selection state plumbed into [`ribbon_tabs`] that
+//! doesn't exist yet, so for now they're simply never shown.
 
 use gridcraft_engine::Session;
 use quadraui::{Icon, TabBar, TabItem, Toolbar, ToolbarButton, WidgetId};
@@ -45,13 +57,23 @@ pub struct RibbonGroupView {
 }
 
 /// Build this frame's ribbon model from `session`'s current
-/// classification (`palette::entries`): every catalog placement, grouped
-/// first by `Entry::tab` and then by `Entry::group` within it, so a
-/// ribbon button's enabled state and `disabled_reason` always match what
-/// the command palette would show for the very same id.
+/// classification (`palette::entries`): every catalog placement under
+/// one of [`crate::menu::TABS`]'s curated tabs, grouped first by
+/// `Entry::tab` and then by `Entry::group` within it, so a ribbon
+/// button's enabled state and `disabled_reason` always match what the
+/// command palette would show for the very same id.
+///
+/// Entries under any other tab (Developer, Page Layout, the
+/// chart/table/pivot contextual tabs, …) are skipped outright — see
+/// this module's own top doc for why — so the ribbon and
+/// [`crate::menu::menus`]'s dropdown bar always agree on "the tabs"
+/// with nothing selected.
 pub fn ribbon_tabs(session: &Session) -> Vec<RibbonTabView> {
     let mut tabs: Vec<RibbonTabView> = Vec::new();
     for entry in palette::entries(session) {
+        if !crate::menu::TABS.iter().any(|&(tab, _)| tab == entry.tab) {
+            continue;
+        }
         let tab = match tabs.iter_mut().find(|t| t.tab == entry.tab) {
             Some(tab) => tab,
             None => {
@@ -111,6 +133,19 @@ pub fn icon_for(id: &str) -> Option<Icon> {
     Some(Icon::new(glyph, fallback))
 }
 
+/// [`tab_strip`]'s own [`TabBar::id`] — every curated tab's label (see
+/// this module's own top doc) is now also a top-level label in
+/// [`crate::menu::menus`]'s always-visible dropdown bar, so a
+/// conformance driver's own text search (`click_text`/`find`) always
+/// resolves the shared label to the menu bar, which paints first (see
+/// `CalcApp::render`'s own doc for why that has to win the race). A
+/// test that needs to click a specific ribbon tab rather than open its
+/// same-named menu has to resolve the tab's position through this id
+/// instead — the same `TuiDriver`/`GtkDriver` `tab_center(&WidgetId,
+/// usize)` lookup `tests/sheets.rs` already uses for the identical
+/// "every tab paints the same chrome, no needle disambiguates" problem.
+pub const RIBBON_TAB_BAR_ID: &str = "quadracalc-ribbon-tabs";
+
 /// This frame's ribbon tab-strip as a quadraui [`TabBar`] — the exact
 /// same primitive [`crate::sheets::tab_bar`] builds for the sheet tabs,
 /// so the two strips share one hit-test/paint path (`TabBarHit::Tab(i)`
@@ -122,7 +157,7 @@ pub fn icon_for(id: &str) -> Option<Icon> {
 /// an index into `tabs` that could go out of range.
 pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
     TabBar {
-        id: WidgetId::new("quadracalc-ribbon-tabs"),
+        id: WidgetId::new(RIBBON_TAB_BAR_ID),
         tabs: tabs
             .iter()
             .map(|t| TabItem {
@@ -243,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn every_catalog_entry_lands_in_exactly_one_group() {
+    fn every_curated_tabs_catalog_entry_lands_in_exactly_one_group() {
         let s = session();
         let tabs = ribbon_tabs(&s);
         let total: usize = tabs
@@ -251,7 +286,11 @@ mod tests {
             .flat_map(|t| t.groups.iter())
             .map(|g| g.items.len())
             .sum();
-        assert_eq!(total, CATALOG.len());
+        let curated_total = CATALOG
+            .iter()
+            .filter(|&&(_, tab, _, _)| crate::menu::TABS.iter().any(|&(t, _)| t == tab))
+            .count();
+        assert_eq!(total, curated_total);
     }
 
     #[test]
@@ -268,15 +307,33 @@ mod tests {
     }
 
     #[test]
-    fn contextual_tabs_outside_menus_curated_list_still_appear() {
+    fn contextual_tabs_outside_menus_curated_list_are_filtered_out() {
         let s = session();
         let tabs = ribbon_tabs(&s);
         // `crate::menu::TABS` deliberately leaves out contextual tabs
         // (Page Layout, Review, Draw, Automate, Developer — see that
         // module's own top doc) to keep the dropdown menu bar small.
-        // `ribbon_tabs` groups every catalog placement with no such
-        // curation, so one of them, e.g. "Developer", still shows up.
-        assert!(tabs.iter().any(|t| t.tab == "Developer"));
+        // `ribbon_tabs` now curates down to that exact same set, so none
+        // of them — "Developer" included — show up in the ribbon either.
+        assert!(!tabs.iter().any(|t| t.tab == "Developer"));
+        assert!(!tabs.iter().any(|t| t.tab == "Page Layout"));
+        assert!(!tabs.iter().any(|t| t.tab == "Review"));
+        assert!(!tabs.iter().any(|t| t.tab == "Draw"));
+        assert!(!tabs.iter().any(|t| t.tab == "Automate"));
+    }
+
+    #[test]
+    fn ribbon_tabs_match_menus_curated_list_exactly() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let got: Vec<&str> = tabs.iter().map(|t| t.tab).collect();
+        let want: Vec<&str> = crate::menu::TABS.iter().map(|&(tab, _)| tab).collect();
+        assert_eq!(
+            got, want,
+            "the ribbon's tab strip should show exactly `crate::menu::TABS`'s \
+             curated set, in the same order, so the ribbon and the dropdown \
+             menu bar agree on what \"the tabs\" are"
+        );
     }
 
     #[test]
