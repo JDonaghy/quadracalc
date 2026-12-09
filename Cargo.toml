@@ -11,26 +11,32 @@ repository = "https://github.com/JDonaghy/quadracalc"
 publish = false
 
 [workspace.dependencies]
-# quadraui 0.15.0 from crates.io: the 0.12 widget contract. Every surface
-# is a `Surface::Widget` (CellGrid, TabBar, StatusBar, TextField, Chart,
-# SidebarPanel, ListView, Palette, MessageDialog, the menu's MenuBar),
-# geometry comes from `DrawsPrimitives::layout_primitive`, and the menu is
-# the `AppMenu` widget.
-quadraui = { version = "0.15", default-features = false }
+# quadraui, pinned by full SHA to a commit past the v0.16.0 release tag:
+# issue #108 needs `Toolbar::hovered_index` (quadraui#3287, "add
+# Toolbar::hovered_index for host-driven hover painting"), which landed
+# on quadraui's default branch after v0.16.0 but hasn't reached a
+# crates.io release yet. The rev below is the wire-type-regen commit
+# right after that feature landed, so it carries nothing from quadraui's
+# later, unrelated work (its own Python/Node/Vim/editor crates).
+# `quadraui-mcp` below is pinned to the exact same rev so the two agree
+# on one `quadraui` package — no `[patch]` needed for that as long as
+# both entries here share this rev. Every surface is a `Surface::Widget`
+# (CellGrid, TabBar, StatusBar, TextField, Chart, SidebarPanel, ListView,
+# Palette, MessageDialog, the menu's MenuBar), geometry comes from
+# `DrawsPrimitives::layout_primitive`, and the menu is the `AppMenu`
+# widget. Once a quadraui release past this commit ships, switch both
+# entries back to a plain crates.io `version` requirement.
+quadraui = { git = "https://github.com/JDonaghy/quadraui", rev = "0a0c9d82b41446d19290176665071f0d8c992014", default-features = false }
 # The MCP server that turns a running quadraui app's backend-neutral
 # control channel into stdio/Unix-socket `snapshot`/`act`/`key`/`type`
 # tools, plus one tool per app-defined Level 2 command (see
 # `quadraui::control`'s "Levels" doc). It is not published on crates.io,
-# so it is pinned to the quadraui 0.15.0 release commit; the `[patch]`
-# below points its `quadraui` path dependency at the same crates.io 0.15
-# so the control-handle types it takes are the ones quadracalc builds.
-quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "42e1598946d3430e235fa5cc90de287994bb56b4" }
+# so it is pinned to the same rev as `quadraui` above — see that entry's
+# own comment.
+quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "0a0c9d82b41446d19290176665071f0d8c992014" }
 # GridCraft's engine, used unchanged and pinned by full SHA. Never fork it;
 # upstream any fix to storytold/gridcraft instead.
 gridcraft-engine = { git = "https://github.com/storytold/gridcraft", rev = "3b062063270e37c6f8c1fcbfb2ea206e6d1f868b" }
 serde_json = "1"
 anyhow = "1"
 quadracalc-core = { path = "crates/quadracalc-core" }
-
-[patch."https://github.com/JDonaghy/quadraui"]
-quadraui = "0.15"
