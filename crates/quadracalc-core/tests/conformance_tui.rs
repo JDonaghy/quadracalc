@@ -510,24 +510,24 @@ fn save_from_quit_dialog_writes_in_place_with_an_existing_path() {
 
 #[test]
 fn tui_ribbon_tab_strip_switches_the_active_tab() {
-    // Wider than the 80-column default: "Developer" is the catalog's
-    // 11th ribbon tab, and the ten ahead of it (File, Home, Insert,
-    // Draw, Page Layout, Formulas, Data, Review, View, Automate) already
-    // run past column 80 on the tab strip's own `ToolbarOverflow::Clip`
-    // layout (`crate::ribbon::tab_strip` passes no scroll offset of its
-    // own).
-    let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
+    // Wide enough that Insert's own Cell Controls group ("Checkbox",
+    // the scenario's own target) clears the toolbar's own
+    // `ToolbarOverflow::Clip` layout — every group ahead of it (Tables,
+    // Illustrations, Charts, Sparklines, Filters, Links, Comments,
+    // Text, Symbols) already runs past column 700, same as
+    // `tui_ribbon_button_click_runs_the_correct_command_id` below.
+    let mut driver = TuiDriver::new(CalcApp::new(), 900, 20);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
 
 /// Issue #98's keyboard-only path to the same outcome — see
 /// `scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse`'s
 /// own doc. Same fixture width as the mouse scenario above, for the
-/// same "Developer" clears the tab strip's `ToolbarOverflow::Clip`
+/// same "Checkbox" clears the toolbar's own `ToolbarOverflow::Clip`
 /// reason.
 #[test]
 fn tui_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
-    let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
+    let mut driver = TuiDriver::new(CalcApp::new(), 900, 20);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
 
@@ -542,10 +542,11 @@ fn tui_ribbon_button_click_runs_the_correct_command_id() {
     scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
 }
 
-/// Same 110-wide fixture as the tab-strip scenarios above: "Developer"
-/// needs it to clear the tab strip's own `ToolbarOverflow::Clip` layout.
+/// Same 900-wide fixture as the tab-strip scenarios above: "Equation"
+/// (Insert's own Symbols group) needs it to clear the toolbar's own
+/// `ToolbarOverflow::Clip` layout.
 #[test]
 fn tui_disabled_ribbon_button_refuses_to_run() {
-    let mut driver = TuiDriver::new(CalcApp::new(), 110, 20);
+    let mut driver = TuiDriver::new(CalcApp::new(), 900, 20);
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }

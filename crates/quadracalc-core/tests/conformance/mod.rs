@@ -14,7 +14,12 @@
 //! `type_text`/`press_named`, never a literal `click(x, y)` — TUI cells
 //! and GTK pixels are different units, so a hardcoded coordinate here
 //! would silently be wrong on one side. Assert on `screen_has`, never on
-//! pixel geometry.
+//! pixel geometry. [`click_ribbon_tab`] is the one sanctioned exception:
+//! its own doc explains why a ribbon tab's label text can no longer
+//! disambiguate from the menu bar's, so it resolves a tab's position
+//! through `quadraui::primitives::tab_bar::tab_part_center` instead —
+//! still backend-generic and unit-correct on both TUI and pixel
+//! backends, just not text-based.
 //!
 //! This file is included via `#[path = "conformance/mod.rs"]` rather than
 //! living directly under `tests/`, so Cargo never treats it as its own
@@ -25,8 +30,40 @@
 //! itself landed; issue #27's own review correctly found no menu bar to
 //! drive yet when this file was first written.
 
+use quadraui::primitives::tab_bar::{TabBarSubPart, tab_part_center};
 use quadraui::testing::{ConformanceDriver, DriverInput};
-use quadraui::{Key, Modifiers, MouseButton, NamedKey, UiEvent};
+use quadraui::{Key, Modifiers, MouseButton, NamedKey, UiEvent, WidgetId};
+
+use quadracalc_core::ribbon::RIBBON_TAB_BAR_ID;
+
+/// Clicks ribbon tab `idx` (0 = File, in `crate::menu::TABS`'s own
+/// curated order — see [`quadracalc_core::ribbon`]'s own module doc).
+///
+/// Every curated ribbon tab's label is also a top-level label in the
+/// always-visible dropdown menu bar, so `ConformanceDriver::click_text`/
+/// `PixelClickConformance::find` can no longer tell "the ribbon's own
+/// Insert tab" apart from "the menu bar's own Insert dropdown trigger"
+/// by text alone — both resolve a same-text ambiguity to whichever run
+/// painted *first*, which `CalcApp::render`'s own doc says has to be
+/// the menu bar. [`tab_part_center`] sidesteps text search entirely: it
+/// resolves straight from the frame's own painted-layout record (every
+/// `TabBar` registers its own tab bounds there when painted), the exact
+/// mechanism `TuiDriver::tab_center`/`GtkDriver::tab_center` already
+/// wrap for the identical "every tab paints the same chrome, no needle
+/// disambiguates" problem `tests/sheets.rs` hits for the sheet-tab
+/// strip — calling it directly here, rather than through a new
+/// per-driver trait, keeps this scenario backend-generic without
+/// needing a `RibbonTabClicker` impl added to every one of `TuiDriver`/
+/// `GtkDriver`/`MacDriver`/`WinDriver`'s own conformance runners.
+fn click_ribbon_tab<D: ConformanceDriver + DriverInput>(d: &mut D, idx: usize) {
+    let bar = WidgetId::new(RIBBON_TAB_BAR_ID);
+    let (x, y) = tab_part_center(&bar, TabBarSubPart::Tab(idx)).unwrap_or_else(|| {
+        panic!(
+            "ribbon tab {idx} not painted this frame (wrong tab-bar id, or scrolled out of view)"
+        )
+    });
+    d.click(x, y);
+}
 
 /// Commit a formula through the real in-cell editor and see its dependent
 /// recalculate on screen in the same frame — `tests/editing.rs`'s own
@@ -1366,31 +1403,22 @@ pub fn arrow_after_a_value_still_commits<D: ConformanceDriver>(d: &mut D) {
 /// fixture at or above `CalcApp::RIBBON_MIN_COLS`×`RIBBON_MIN_ROWS`, or
 /// is a pixel backend where the ribbon is always expanded).
 ///
-/// "Developer" rather than one of the ribbon's own default tabs
-/// (Home/Insert/…) deliberately: `crate::menu::TABS` curates those same
-/// names into the always-visible menu bar too (see `crate::ribbon`'s own
-/// module doc), so `click_text("Home")` would be ambiguous between the
-/// menu bar's label and the ribbon tab-strip's. `crate::menu::TABS`
-/// leaves every contextual tab out, so "Developer" only ever appears in
-/// the ribbon's own tab strip and its own `Toolbar`'s buttons —
-/// unambiguous either way.
-pub fn ribbon_tab_strip_switches_the_active_tab<D: ConformanceDriver>(d: &mut D) {
+/// Clicks ribbon tab 2 (Insert, in `crate::menu::TABS`'s curated order:
+/// File, Home, Insert, Formulas, Data, View) through [`click_ribbon_tab`]
+/// rather than `click_text` — see that function's own doc for why every
+/// curated tab's label is ambiguous with the menu bar's now that the
+/// ribbon no longer shows any tab outside that curated set.
+pub fn ribbon_tab_strip_switches_the_active_tab<D: ConformanceDriver + DriverInput>(d: &mut D) {
     assert!(
-        d.screen_has("Developer"),
-        "the ribbon's own tab strip should list every catalog tab, \
-         including one `crate::menu::TABS` leaves out of the menu bar"
-    );
-    assert!(
-        !d.screen_has("Button (Form Control)"),
-        "Developer's own Controls group shouldn't be showing while a \
-         different tab is active"
+        !d.screen_has("Checkbox"),
+        "Insert's own Cell Controls group shouldn't be showing while \
+         Home (the default active tab) is active"
     );
 
-    d.click_text("Developer");
+    click_ribbon_tab(d, 2);
     assert!(
-        d.screen_has("Button (Form Control)"),
-        "clicking the Developer ribbon tab should swap in its own \
-         Toolbar"
+        d.screen_has("Checkbox"),
+        "clicking the Insert ribbon tab should swap in its own Toolbar"
     );
 }
 
@@ -1404,23 +1432,23 @@ pub fn ribbon_tab_strip_switches_the_active_tab<D: ConformanceDriver>(d: &mut D)
 ///
 /// F6 is this app's own entry point into the ribbon's own keyboard
 /// cursor (`CalcApp::ribbon_focus`). Right is pressed one tab at a time
-/// (rather than a fixed count) and checked after every press, since
-/// `ribbon_tabs` carries every contextual tab the catalog places
-/// anything under (Table Design, PivotTable Design, ...) alongside the
-/// curated ones `ribbon_tab_strip_switches_the_active_tab` counted —
-/// Developer's own index among them isn't a fixed offset from
-/// whichever tab `CalcApp::resolved_ribbon_active_tab` starts on.
+/// (rather than a fixed count) and checked after every press, up to
+/// every tab `crate::menu::TABS` curates — unlike
+/// [`ribbon_tab_strip_switches_the_active_tab`]'s mouse path, this needs
+/// no [`click_ribbon_tab`]: `screen_has`/`press_named` alone never run
+/// into the menu-bar/ribbon label ambiguity that function's own doc
+/// explains, since nothing here searches for a tab's own label text.
 pub fn ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse<D: ConformanceDriver>(d: &mut D) {
     assert!(
-        !d.screen_has("Button (Form Control)"),
-        "Developer's own Controls group shouldn't be showing before \
+        !d.screen_has("Checkbox"),
+        "Insert's own Cell Controls group shouldn't be showing before \
          any navigation"
     );
 
     d.press_named(NamedKey::F(6));
     let mut reached = false;
     for _ in 0..40 {
-        if d.screen_has("Button (Form Control)") {
+        if d.screen_has("Checkbox") {
             reached = true;
             break;
         }
@@ -1429,15 +1457,15 @@ pub fn ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse<D: ConformanceDriv
     assert!(
         reached,
         "F6 then repeated Right should eventually land the ribbon's \
-         own keyboard cursor on Developer and swap in its Toolbar, \
-         exactly like clicking it would"
+         own keyboard cursor on Insert and swap in its Toolbar, exactly \
+         like clicking it would"
     );
 
     // Escape leaves the ribbon's own keyboard cursor without touching
     // which tab is active — the Toolbar painted above stays on screen.
     d.press_named(NamedKey::Escape);
     assert!(
-        d.screen_has("Button (Form Control)"),
+        d.screen_has("Checkbox"),
         "leaving the ribbon's keyboard focus shouldn't itself switch \
          the active tab back"
     );
@@ -1496,40 +1524,40 @@ pub fn ribbon_button_click_runs_the_correct_command_id<D: ConformanceDriver + Dr
 /// altogether (returns `ToolbarHit::Empty`), so `CalcApp::handle`'s own
 /// ribbon click arm never reaches `run_command_id` for it at all.
 ///
-/// "Properties" (`control.format`, Developer's own Controls group)
-/// rather than one of Insert's own disabled rows (`insert.equation`,
-/// used by `palette.rs`'s own unit tests): "Insert" is also a curated
-/// `crate::menu::TABS` name, so clicking its ribbon tab-strip label
-/// would be ambiguous with the always-visible menu bar's own same-named
-/// tab (see `ribbon_tab_strip_switches_the_active_tab`'s own doc) —
-/// "Developer" has no such menu-bar counterpart. `control.format`'s own
-/// required `id` field (no control exists on a blank workbook, and
-/// nothing here can supply one) disables it unconditionally — the same
-/// `unsuppliable_params` classification `palette.rs`'s own tests already
-/// cover directly against the engine. If it ran anyway, the engine's own
-/// `control.format: missing \`id\`` error (`gridcraft_engine::cmd::
-/// controls::find`) would land in the status bar; its absence is this
-/// scenario's proof the click never reached the command at all. Needs a
-/// blank `CalcApp::new()` as its fixture.
-pub fn disabled_ribbon_button_refuses_to_run<D: ConformanceDriver>(d: &mut D) {
-    d.click_text("Developer");
+/// "Equation" (`insert.equation`, Insert's own Symbols group) rather
+/// than Home's own disabled rows: reaching Insert's tab needs
+/// [`click_ribbon_tab`] (see that function's own doc for why
+/// `click_text` can no longer find any curated tab's label
+/// unambiguously), but once Insert's `Toolbar` is up, "Equation" itself
+/// paints nowhere else on screen, so `click_text("Equation")` finding
+/// and clicking the button itself stays unambiguous. `insert.equation`'s
+/// own required `latex` field (nothing here can supply one) disables it
+/// unconditionally — the same `unsuppliable_params` classification
+/// `palette.rs`'s own tests already cover directly against the engine.
+/// If it ran anyway, the engine's own `invalid parameters for
+/// \`insert.equation\`: \`latex\` must be the equation's LaTeX
+/// source…` error would land in the status bar; its absence is this
+/// scenario's proof the click never reached the command at all. Needs
+/// a blank `CalcApp::new()` as its fixture.
+pub fn disabled_ribbon_button_refuses_to_run<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    click_ribbon_tab(d, 2); // Insert
     assert!(
-        d.screen_has("Properties"),
-        "Developer's own Controls group should show the disabled \
-         \"Properties\" button (control.format) once its tab is active"
+        d.screen_has("Equation"),
+        "Insert's own Symbols group should show the disabled \"Equation\" \
+         button (insert.equation) once its tab is active"
     );
 
-    d.click_text("Properties");
+    d.click_text("Equation");
     assert!(
-        !d.screen_has("missing"),
+        !d.screen_has("LaTeX"),
         "clicking a disabled ribbon button must not reach \
          run_command_id at all — Toolbar::hit_test skips a disabled \
-         Action outright, so control.format's own missing-`id` error \
-         should never surface"
+         Action outright, so insert.equation's own missing-`latex` \
+         error should never surface"
     );
     assert!(
-        d.screen_has("Properties"),
-        "the Developer tab's own Toolbar should still be on screen \
+        d.screen_has("Equation"),
+        "the Insert tab's own Toolbar should still be on screen \
          afterward — nothing should have closed or switched tabs"
     );
 }

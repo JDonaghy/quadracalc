@@ -279,15 +279,22 @@ fn mac_arrow_after_a_value_still_commits() {
     scenarios::arrow_after_a_value_still_commits(&mut driver);
 }
 
+/// Much wider than the shared `W` above — see `quadracalc-gtk`'s own
+/// `conformance_gtk.rs` doc at its matching test for why (both
+/// backends measure in real pixels, not TUI's fixed-width cells):
+/// Insert's own Cell Controls group ("Checkbox", the scenario's own
+/// target) sits behind every group ahead of it.
 #[test]
 fn mac_ribbon_tab_strip_switches_the_active_tab() {
-    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    let mut driver = MacDriver::new(CalcApp::new(), 6000, H);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
 
+/// Same wide fixture as the mouse scenario above, for the same
+/// "Checkbox" clears the toolbar's own `ToolbarOverflow::Clip` reason.
 #[test]
 fn mac_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
-    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    let mut driver = MacDriver::new(CalcApp::new(), 6000, H);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
 
@@ -300,8 +307,11 @@ fn mac_ribbon_button_click_runs_the_correct_command_id() {
     scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
 }
 
+/// Same wide fixture as the scenarios above: "Equation" (Insert's own
+/// Symbols group) needs it to clear the toolbar's own
+/// `ToolbarOverflow::Clip` layout.
 #[test]
 fn mac_disabled_ribbon_button_refuses_to_run() {
-    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    let mut driver = MacDriver::new(CalcApp::new(), 6000, H);
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }

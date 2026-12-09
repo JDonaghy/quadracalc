@@ -283,15 +283,22 @@ fn win_one_wheel_notch_scrolls_three_rows() {
     scenarios::one_wheel_notch_scrolls_three_rows(&mut driver);
 }
 
+/// Much wider than the shared `W` above — see `quadracalc-gtk`'s own
+/// `conformance_gtk.rs` doc at its matching test for why (both
+/// backends measure in real pixels, not TUI's fixed-width cells):
+/// Insert's own Cell Controls group ("Checkbox", the scenario's own
+/// target) sits behind every group ahead of it.
 #[test]
 fn win_ribbon_tab_strip_switches_the_active_tab() {
-    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    let mut driver = WinDriver::new(CalcApp::new(), 6000, H);
     scenarios::ribbon_tab_strip_switches_the_active_tab(&mut driver);
 }
 
+/// Same wide fixture as the mouse scenario above, for the same
+/// "Checkbox" clears the toolbar's own `ToolbarOverflow::Clip` reason.
 #[test]
 fn win_ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse() {
-    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    let mut driver = WinDriver::new(CalcApp::new(), 6000, H);
     scenarios::ribbon_keyboard_navigation_reaches_a_tab_with_no_mouse(&mut driver);
 }
 
@@ -304,8 +311,11 @@ fn win_ribbon_button_click_runs_the_correct_command_id() {
     scenarios::ribbon_button_click_runs_the_correct_command_id(&mut driver);
 }
 
+/// Same wide fixture as the scenarios above: "Equation" (Insert's own
+/// Symbols group) needs it to clear the toolbar's own
+/// `ToolbarOverflow::Clip` layout.
 #[test]
 fn win_disabled_ribbon_button_refuses_to_run() {
-    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    let mut driver = WinDriver::new(CalcApp::new(), 6000, H);
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }

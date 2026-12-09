@@ -16,11 +16,9 @@ use quadraui::{Key, Modifiers, NamedKey, UiEvent};
 use quadracalc_core::CalcApp;
 
 /// Wide/tall enough that `CalcApp::default_ribbon_visible` starts the
-/// ribbon expanded with no explicit toggle, and wide enough that
-/// "Developer" — the catalog's 11th ribbon tab — clears the tab strip's
-/// own `ToolbarOverflow::Clip` layout (the ten tabs ahead of it already
-/// run past column 80, same as `tui_ribbon_tab_strip_switches_the_active_tab`
-/// in `tests/conformance_tui.rs`).
+/// ribbon expanded with no explicit toggle, and wide enough that Home's
+/// own "Format Painter" button (the marker these tests look for) clears
+/// the active tab's `Toolbar`'s own `ToolbarOverflow::Clip` layout.
 fn driver() -> TuiDriver<CalcApp> {
     TuiDriver::new(CalcApp::new(), 110, 24)
 }
@@ -36,30 +34,29 @@ fn ctrl_f1() -> UiEvent {
     }
 }
 
-/// "Developer" only ever appears in the ribbon's own tab strip —
-/// `crate::menu::TABS` leaves every contextual tab (Developer included)
-/// out of the always-visible menu bar, so it's unambiguous evidence the
-/// ribbon itself is painting (see `ribbon_tab_strip_switches_the_active_tab`'s
-/// own doc in `tests/conformance/mod.rs` for the same reasoning).
+/// "Format Painter" (Home's own Clipboard group, the default active
+/// tab) only ever appears in the ribbon's own `Toolbar` — nowhere else
+/// on screen while no dropdown is open — so it's unambiguous evidence
+/// the ribbon itself is painting.
 #[test]
 fn ctrl_f1_collapses_and_expands_the_ribbon() {
     let mut driver = driver();
     assert!(
-        driver.screen_contains("Developer"),
+        driver.screen_contains("Format Painter"),
         "the ribbon should show expanded by default: {}",
         driver.screen()
     );
 
     driver.dispatch(ctrl_f1());
     assert!(
-        !driver.screen_contains("Developer"),
+        !driver.screen_contains("Format Painter"),
         "Ctrl+F1 should collapse the ribbon: {}",
         driver.screen()
     );
 
     driver.dispatch(ctrl_f1());
     assert!(
-        driver.screen_contains("Developer"),
+        driver.screen_contains("Format Painter"),
         "Ctrl+F1 again should re-expand the ribbon: {}",
         driver.screen()
     );
