@@ -39,7 +39,7 @@ use quadraui::{
     FindReplaceEvent, FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit,
     Modifiers, MouseButton, NamedKey, Point, PointerKind, PointerShape, Reaction, Rect,
     RoutedEvent, ScreenLayout, SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface,
-    TabBar, TabBarHit, TextField, ToolbarButton, ToolbarHit, ToolbarHoverTracker, UiEvent,
+    TabBar, TabBarHit, TextField, Toolbar, ToolbarButton, ToolbarHit, ToolbarHoverTracker, UiEvent,
     WidgetId, resolve_bar_height,
 };
 use serde_json::{Value, json};
@@ -49,6 +49,7 @@ use crate::agent;
 use crate::cell_style;
 use crate::chart_view;
 use crate::clipboard;
+use crate::file_backstage::{self, Backstage, NavItem};
 use crate::find::{self, FindBar};
 use crate::format_picker::{self, FormatPicker, PickerOutcome};
 use crate::formula_bar::{self, Bands};
@@ -283,6 +284,14 @@ pub struct CalcApp {
     /// is_point_position` claims until a non-arrow key ends it. See
     /// `crate::point_mode`'s own module doc; this app only routes.
     point_mode: Option<point_mode::PointSession>,
+    /// The File backstage's open/selected state — `Some` from a click
+    /// (or Alt+F) on the File menu, in place of that menu's own
+    /// dropdown, until Back/Escape or a nav-rail/card/recent click
+    /// closes it again. See `crate::file_backstage`'s own module doc.
+    /// Modal exactly like `quit_dialog`: every event routes here
+    /// instead of the grid while `Some`, and the whole sheet view is
+    /// hidden rather than painted underneath it.
+    backstage: Option<Backstage>,
 }
 
 /// What finishes once every pending `CalcApp::quit_dialog`/
@@ -322,6 +331,21 @@ enum RibbonFocus {
     /// (`Toolbar::buttons`) the toolbar's own cursor sits on — always
     /// one of `ribbon::focus_stops`' own entries.
     Button(usize),
+}
+
+/// The backstage's own resolved layout: the left nav rail, and the
+/// content pane's rows stacked top to bottom. `CalcApp::render_backstage`
+/// paints every rect here and `CalcApp::handle_backstage_event`
+/// hit-tests the exact same ones, so a click can never land on geometry
+/// that frame didn't actually draw — the same discipline
+/// `CalcApp::ribbon_rects` already follows for the ribbon.
+struct BackstageLayout {
+    nav: Rect,
+    title: Rect,
+    new_label: Rect,
+    cards: Rect,
+    recent_label: Rect,
+    recent: Rect,
 }
 
 /// Everything `render` needs, rebuilt after every command or cursor move.
@@ -484,6 +508,7 @@ impl CalcApp {
             quit_then: QuitThen::Quit,
             pending_close_reissue: None,
             point_mode: None,
+            backstage: None,
         }
     }
 
@@ -695,7 +720,20 @@ impl CalcApp {
         if !warnings.is_empty() {
             self.error = Some(warnings.join("\n\n"));
         }
+        file_backstage::record_recent(path, &Self::recent_display_name(path));
         Ok(())
+    }
+
+    /// The display name [`file_backstage::record_recent`] shows in the
+    /// backstage's own "Recent" list: `path`'s own file name, falling
+    /// back to the whole path on the (unreachable in practice, a path
+    /// this app just opened/saved to) chance it has none.
+    fn recent_display_name(path: &str) -> String {
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path)
+            .to_string()
     }
 
     /// `file.save`: write the active workbook back to the path it was
@@ -718,6 +756,7 @@ impl CalcApp {
     /// its file (later plain `save()` calls write back here).
     pub fn save_as(&mut self, path: &str) -> anyhow::Result<()> {
         self.execute("file.saveAs", json!({ "path": path }))?;
+        file_backstage::record_recent(path, &Self::recent_display_name(path));
         Ok(())
     }
 
@@ -2227,6 +2266,18 @@ impl AppLogic for CalcApp {
     }
 
     fn render(&self, backend: &mut dyn Backend, _area: ()) {
+        // The File backstage replaces the entire sheet view, the same
+        // full-screen overlay Excel's own File tab shows — nothing below
+        // it (grid, menu bar, ribbon, status bar) paints at all while
+        // it's open. See `crate::file_backstage`'s own module doc and
+        // `Self::handle_backstage_event`'s matching short-circuit in
+        // `handle`.
+        if let Some(backstage) = &self.backstage {
+            let mut layout = ScreenLayout::new();
+            self.render_backstage(backstage, &mut layout, backend);
+            let _ = layout.draw(backend);
+            return;
+        }
         let bands = self.content_bands(backend);
         let mut layout =
             self.view
@@ -2418,6 +2469,14 @@ impl AppLogic for CalcApp {
 
     fn handle(&mut self, event: UiEvent, backend: &mut dyn Backend) -> Reaction {
         self.error = None;
+        // The File backstage is the most modal overlay this app has —
+        // more so than the quit dialog just below, since the whole sheet
+        // view is hidden while it's up (see `Self::render`'s own
+        // short-circuit): every event goes to it, and nothing else in
+        // `handle` runs. See `crate::file_backstage`'s own module doc.
+        if self.backstage.is_some() {
+            return self.handle_backstage_event(&event, backend);
+        }
         // The quit-confirmation dialog is modal exactly like the palette
         // below: while it's open, every key and click goes to it, and
         // nothing else in `handle` runs.
@@ -2666,6 +2725,35 @@ impl AppLogic for CalcApp {
             ) {
                 Handled::Event(AppMenuEvent::Activated(id)) => {
                     return self.run_command_id(id.as_str(), backend);
+                }
+                // File's own dropdown is about to open, whether from a
+                // click or an Alt+F mnemonic — `crate::menu`'s own top
+                // doc explains why this app shows `crate::file_backstage`'s
+                // full-screen view in its place instead. `dismiss` undoes
+                // the open `handle_ui_event` just applied above (the same
+                // call this crate already makes before `self.palette`/
+                // `self.find` take over modally, just above and below this
+                // match), so no phantom dropdown is left open underneath
+                // once backstage closes again.
+                Handled::Event(AppMenuEvent::Changed(view))
+                    if view.open_item == Some(menu::file_menu_index()) =>
+                {
+                    // `dismiss` alone only resets `self.app_menu`'s own
+                    // (always-default, since this host never calls
+                    // `AppMenu::apply`) `view` field and the modal
+                    // stack — `handle_ui_event` just wrote the "File is
+                    // open" view into `self.app_menu_state.view`
+                    // instead (the uncontrolled-host path
+                    // `AppMenuState::view`'s own doc describes), and
+                    // that field is what every later click actually
+                    // reads. Left alone, a second click on File would
+                    // read back "File is already open" and toggle it
+                    // *closed* instead of reopening backstage.
+                    self.app_menu.dismiss(backend);
+                    self.app_menu_state.view = None;
+                    self.backstage = Some(Backstage::open());
+                    self.refresh(backend);
+                    return Reaction::Redraw;
                 }
                 Handled::Event(_) | Handled::Consumed => {
                     self.refresh(backend);
@@ -4715,6 +4803,242 @@ impl CalcApp {
             | SidebarPanelHit::ToolbarEmpty
             | SidebarPanelHit::Empty => {}
         }
+    }
+
+    /// This frame's [`BackstageLayout`] — the nav rail at the left, one
+    /// "chrome row" (the same metric [`Self::menu_bar_rect`] sizes
+    /// itself with) for the title and each section label, and a fixed
+    /// four-row band for the card grid between the "New" label and the
+    /// "Recent" one. Every height is floored/clamped against the
+    /// viewport so a tiny TUI window still gets a sensible (if cramped)
+    /// layout instead of a negative or overflowing rect.
+    fn backstage_layout(backend: &dyn Backend) -> BackstageLayout {
+        let vp = backend.viewport();
+        let row = resolve_bar_height(backend.chrome_line_height()).min(vp.height);
+        let nav_width = if Self::is_tui_shaped(backend) {
+            18.0
+        } else {
+            backend.char_width() * 22.0
+        }
+        .min(vp.width);
+        let content_x = nav_width;
+        let content_width = (vp.width - nav_width).max(0.0);
+        let mut y = 0.0;
+        let next_row = |y: &mut f32| -> Rect {
+            let h = row.min((vp.height - *y).max(0.0));
+            let r = Rect::new(content_x, *y, content_width, h);
+            *y += h;
+            r
+        };
+        let title = next_row(&mut y);
+        let new_label = next_row(&mut y);
+        let cards_h = (row * 4.0).min((vp.height - y).max(0.0));
+        let cards = Rect::new(content_x, y, content_width, cards_h);
+        y += cards_h;
+        let recent_label = next_row(&mut y);
+        let recent = Rect::new(content_x, y, content_width, (vp.height - y).max(0.0));
+        BackstageLayout {
+            nav: Rect::new(0.0, 0.0, nav_width, vp.height),
+            title,
+            new_label,
+            cards,
+            recent_label,
+            recent,
+        }
+    }
+
+    /// A plain one-line label row — the backstage's own title and
+    /// section headers — built the same way [`sidebar::toolbar_panel`]'s
+    /// own title label is: a single [`ToolbarButton::Label`], no
+    /// interactive buttons.
+    fn backstage_label(id: &str, text: &str) -> Toolbar {
+        Toolbar::new(WidgetId::new(id)).with_buttons(vec![ToolbarButton::Label {
+            text: text.to_string(),
+            fg: None,
+        }])
+    }
+
+    /// Paint the backstage over the whole viewport, per
+    /// [`Self::backstage_layout`]: the nav rail, the selected row's own
+    /// label as the content pane's title, the "New" card grid, and the
+    /// "Recent" list (or its "No recent workbooks yet." placeholder).
+    fn render_backstage(&self, backstage: &Backstage, layout: &mut ScreenLayout, backend: &dyn Backend) {
+        let bl = Self::backstage_layout(backend);
+        layout.push(Surface::Widget {
+            rect: bl.nav,
+            widget: Box::new(file_backstage::nav_rail(backstage.selected)),
+        });
+        layout.push(Surface::Widget {
+            rect: bl.title,
+            widget: Box::new(Self::backstage_label(
+                "backstage:title",
+                backstage.selected.label(),
+            )),
+        });
+        layout.push(Surface::Widget {
+            rect: bl.new_label,
+            widget: Box::new(Self::backstage_label("backstage:new_label", "New")),
+        });
+        layout.push(Surface::Widget {
+            rect: bl.cards,
+            widget: Box::new(file_backstage::card_grid()),
+        });
+        layout.push(Surface::Widget {
+            rect: bl.recent_label,
+            widget: Box::new(Self::backstage_label("backstage:recent_label", "Recent")),
+        });
+        layout.push(Surface::Widget {
+            rect: bl.recent,
+            widget: Box::new(file_backstage::recent_list(&backstage.recent)),
+        });
+    }
+
+    /// Every event while [`Self::backstage`] is open: Escape and a click
+    /// on "Back" both close it back to the sheet view (Excel's own
+    /// convention — see `crate::file_backstage`'s module doc); a click
+    /// on another nav row either switches [`Backstage::selected`] (Home/
+    /// New) or runs that row's own [`file_backstage::NavItem::command_id`]
+    /// through [`Self::run_command_id`] — the exact same dispatch a menu
+    /// click already uses, so e.g. a dirty-workbook confirmation before
+    /// Close still shows up exactly as it would from the old dropdown; a
+    /// click on a card runs `file.new` and, for a real template, seeds it
+    /// through [`crate::file_backstage::Template::seed`]; a click on a
+    /// `Recent` row opens that path. Every dispatch closes the backstage
+    /// first (`self.backstage = None`) and then calls into the normal
+    /// command/open path, rather than keeping backstage state around
+    /// through a call that might itself need to show another modal (the
+    /// quit dialog on a dirty Close) — the same "close, then act" order
+    /// `handle`'s own File › Quit path already uses before `request_quit`
+    /// can show its own dialog.
+    fn handle_backstage_event(&mut self, event: &UiEvent, backend: &mut dyn Backend) -> Reaction {
+        if matches!(event, UiEvent::WindowResized { .. }) {
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        if let UiEvent::KeyPressed {
+            key: Key::Named(NamedKey::Escape),
+            ..
+        } = event
+        {
+            self.backstage = None;
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        // Two clicks landing close together positionally and in time (as
+        // happens in tests, and when a user double-clicks a nav row) get
+        // delivered as `DoubleClick` instead of a second `MouseDown` — treat
+        // both the same way, as `quit_dialog`'s own hit-testing does.
+        let (UiEvent::MouseDown {
+            button: MouseButton::Left,
+            position,
+            ..
+        }
+        | UiEvent::DoubleClick {
+            button: MouseButton::Left,
+            position,
+            ..
+        }) = event
+        else {
+            return Reaction::Continue;
+        };
+        let bl = Self::backstage_layout(backend);
+        if bl.nav.contains(*position) {
+            let rail = file_backstage::nav_rail(
+                self.backstage.as_ref().map(|b| b.selected).unwrap_or(NavItem::Home),
+            );
+            let local = Rect::new(0.0, 0.0, bl.nav.width, bl.nav.height);
+            let row_layout = backend.layout_primitive(local, &rail).layout;
+            if let ListViewHit::Item(row) = row_layout.hit_test(position.x - bl.nav.x, position.y - bl.nav.y)
+                && let Some(hit) = file_backstage::nav_item_at(row)
+            {
+                return self.apply_backstage_nav(hit, backend);
+            }
+            return Reaction::Continue;
+        }
+        if bl.cards.contains(*position) {
+            let grid = file_backstage::card_grid();
+            let local = Rect::new(0.0, 0.0, bl.cards.width, bl.cards.height);
+            let grid_layout = backend.layout_primitive(local, &grid).layout;
+            if let ListViewHit::Item(idx) =
+                grid_layout.hit_test(position.x - bl.cards.x, position.y - bl.cards.y)
+                && let Some(&template) = file_backstage::TEMPLATES.get(idx)
+            {
+                return self.apply_backstage_template(template, backend);
+            }
+            return Reaction::Continue;
+        }
+        if bl.recent.contains(*position)
+            && let Some(backstage) = &self.backstage
+            && !backstage.recent.is_empty()
+        {
+            let list = file_backstage::recent_list(&backstage.recent);
+            let local = Rect::new(0.0, 0.0, bl.recent.width, bl.recent.height);
+            let list_layout = backend.layout_primitive(local, &list).layout;
+            if let ListViewHit::Item(idx) =
+                list_layout.hit_test(position.x - bl.recent.x, position.y - bl.recent.y)
+                && let Some(entry) = backstage.recent.get(idx)
+            {
+                let path = entry.path.clone();
+                self.backstage = None;
+                if let Err(e) = self.open_path(&path) {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                return Reaction::Redraw;
+            }
+        }
+        Reaction::Continue
+    }
+
+    /// Resolve one [`file_backstage::nav_item_at`] hit: `None` is "Back"
+    /// (close); `Home`/`New` just switch [`Backstage::selected`] without
+    /// closing; everything else closes backstage and runs its own
+    /// [`file_backstage::NavItem::command_id`] — `unreachable` only in
+    /// the sense that [`file_backstage::NavItem::command_id`] always
+    /// returns `Some` for every variant but those two (asserted by that
+    /// module's own `every_nav_item_except_home_and_new_has_a_command_id`
+    /// test), so this never actually falls through with nothing to run.
+    fn apply_backstage_nav(&mut self, hit: Option<NavItem>, backend: &mut dyn Backend) -> Reaction {
+        let Some(item) = hit else {
+            self.backstage = None;
+            self.refresh(backend);
+            return Reaction::Redraw;
+        };
+        match item {
+            NavItem::Home | NavItem::New => {
+                if let Some(backstage) = self.backstage.as_mut() {
+                    backstage.selected = item;
+                }
+                Reaction::Redraw
+            }
+            _ => {
+                self.backstage = None;
+                match item.command_id() {
+                    Some(id) => self.run_command_id(id, backend),
+                    None => {
+                        self.refresh(backend);
+                        Reaction::Redraw
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolve a card click: close backstage, run `file.new` (every
+    /// card's own first step — see `crate::file_backstage`'s module doc)
+    /// through the same [`Self::run_command_id`] dispatch a menu click
+    /// uses, then seed the picked [`Template`](file_backstage::Template)'s
+    /// own cells, if any, on the fresh document it just switched to.
+    fn apply_backstage_template(
+        &mut self,
+        template: file_backstage::Template,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        self.backstage = None;
+        let reaction = self.run_command_id("file.new", backend);
+        template.seed(&mut self.session);
+        self.refresh(backend);
+        reaction
     }
 }
 

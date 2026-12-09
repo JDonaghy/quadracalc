@@ -550,3 +550,16 @@ fn tui_disabled_ribbon_button_refuses_to_run() {
     let mut driver = TuiDriver::new(CalcApp::new(), 900, 20);
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }
+
+/// `QUADRACALC_CONFIG_HOME` points `crate::file_backstage`'s own MRU
+/// persistence at a scratch directory for the span of this test, rather
+/// than the real one every other process on this machine shares — see
+/// that module's own `recent_store_path` doc. Cleaned up (env var and
+/// directory both) whether or not the scenario panics, via the guard's
+/// `Drop`.
+#[test]
+fn tui_file_backstage_opens_and_routes_nav_and_cards() {
+    let _guard = scenarios::scoped_config_home("tui");
+    let mut driver = TuiDriver::new(CalcApp::with_sample().unwrap(), 80, 24);
+    scenarios::file_backstage_opens_and_routes_nav_and_cards(&mut driver);
+}
