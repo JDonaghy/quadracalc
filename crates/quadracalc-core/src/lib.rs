@@ -13,6 +13,7 @@ mod app;
 mod cell_style;
 mod chart_view;
 mod clipboard;
+mod file_backstage;
 mod find;
 pub mod format_picker;
 mod formula_bar;

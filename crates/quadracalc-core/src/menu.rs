@@ -27,6 +27,19 @@
 //! `render_accelerator` — the same shortcut, just a visible hint, since
 //! none of this crate's shortcuts go through quadraui's own accelerator
 //! registry (see `app.rs`'s own `KeyPressed` guards).
+//!
+//! `File`'s own `MenuDef` (built here exactly like every other tab's)
+//! no longer opens as a dropdown on a terminal/GTK click: `app.rs`
+//! intercepts a click (or an Alt+F mnemonic) on [`file_menu_index`] before
+//! `AppMenu` ever opens it, and shows `crate::file_backstage`'s
+//! full-screen view instead — see that module's own doc. This `MenuDef`
+//! is kept exactly as it was regardless, for two reasons: a native
+//! platform menu-bar install (macOS) still presents it as a real
+//! dropdown, since that path never goes through `app.rs`'s own click
+//! handling at all, and `crate::file_backstage::NavItem::command_id`
+//! routes every nav-rail row to one of this same `MenuDef`'s own catalog
+//! ids, so the two surfaces can never disagree about what each item
+//! actually runs.
 
 use gridcraft_engine::{Session, find_command};
 use quadraui::{
@@ -60,6 +73,17 @@ pub(crate) const TABS: &[(&str, &str)] = &[
 /// handled directly by `CalcApp::handle`, never passed to
 /// `Session::execute`.
 pub const QUIT: &str = "quadracalc.quit";
+
+/// [`menus`]'s own top-level index for the File tab — the same index
+/// space `AppMenuView::open_item` identifies a tab by, so `app.rs`'s
+/// own backstage interception (this module's own top doc) can tell
+/// File's dropdown apart from every other tab's without hardcoding `0`
+/// and silently drifting if [`TABS`] is ever reordered.
+pub fn file_menu_index() -> usize {
+    TABS.iter()
+        .position(|&(tab, _)| tab == "File")
+        .expect("TABS always starts with File")
+}
 
 /// Sentinel id for View › Banded Rows, the grid's zebra striping — an
 /// app setting with no catalog counterpart, toggled by
@@ -346,6 +370,13 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn file_menu_index_matches_the_built_menu_bar() {
+        let mut session = Session::new();
+        session.new_workbook();
+        assert_eq!(menus(&session)[file_menu_index()].label, "&File");
     }
 
     #[test]

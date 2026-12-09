@@ -269,12 +269,15 @@ pub fn switch_sheets<D: ConformanceDriver + DriverInput>(d: &mut D) {
     );
 }
 
-/// Open the File menu by clicking its label, confirm the dropdown's real
-/// catalog items are on screen, then click Quit. Needs a blank
-/// `CalcApp::new()` as its fixture. Only `ConformanceDriver` itself —
-/// `click_text`/`screen_has`/`exited` are all declared there, none on
-/// `DriverInput`, so no ambiguity to fully-qualify against the way
-/// `copy_cut_paste`/`switch_sheets` above have to.
+/// Open the File menu by clicking its label — this opens
+/// `crate::file_backstage`'s full-screen view now, not a dropdown (see
+/// that module's own doc) — confirm a real catalog-backed nav row and
+/// the no-catalog-id "Quit" row it still carries are both on screen,
+/// then click Quit. Needs a blank `CalcApp::new()` as its fixture. Only
+/// `ConformanceDriver` itself — `click_text`/`screen_has`/`exited` are
+/// all declared there, none on `DriverInput`, so no ambiguity to
+/// fully-qualify against the way `copy_cut_paste`/`switch_sheets` above
+/// have to.
 pub fn open_menu_and_quit<D: ConformanceDriver>(d: &mut D) {
     assert!(
         d.screen_has("File"),
@@ -284,12 +287,12 @@ pub fn open_menu_and_quit<D: ConformanceDriver>(d: &mut D) {
     d.click_text("File");
     assert!(
         d.screen_has("Quit"),
-        "clicking File should open its dropdown, with the Quit item it has no catalog \
-         counterpart for (see crate::menu's own doc) visible on screen"
+        "clicking File should open the backstage, with the Quit nav row it has no \
+         catalog counterpart for (see crate::file_backstage's own doc) visible on screen"
     );
     assert!(
         d.screen_has("Save"),
-        "the dropdown should also show a real catalog item, not just the appended Quit"
+        "the nav rail should also show a real catalog-backed row, not just Quit"
     );
 
     d.click_text("Quit");
@@ -429,13 +432,13 @@ pub fn menu_save_with_no_file_opens_save_as<D: ConformanceDriver>(d: &mut D) {
     d.click_text("File");
     assert!(
         d.screen_has("Save"),
-        "the File dropdown should show a real \"Save\" catalog item"
+        "the File backstage's nav rail should show a real \"Save\" row"
     );
 
     d.click_text("Save");
     assert!(
         !d.screen_has("nothing to save"),
-        "activating Save through the menu with no backing file should open \
+        "activating Save through the backstage with no backing file should open \
          Save As instead of showing `CalcApp::save`'s old error"
     );
 }
@@ -488,12 +491,16 @@ pub fn click_a_format_picker_choice<D: ConformanceDriver + DriverInput>(d: &mut 
 /// The palette chord pressed while a menu dropdown is open closes the
 /// dropdown and opens the palette, rather than leaving the dropdown
 /// open (and interactive again once the palette closes) underneath it.
-/// Needs a blank `CalcApp::new()` as its fixture.
+/// Opens Home's own dropdown, not File's: File opens
+/// `crate::file_backstage`'s full-screen view now, not a dropdown — see
+/// that module's own doc — so it can no longer stand in for "some menu
+/// dropdown is open" here. Needs a blank `CalcApp::new()` as its
+/// fixture.
 pub fn palette_chord_closes_an_open_menu<D: ConformanceDriver + DriverInput>(d: &mut D) {
-    d.click_text("File");
+    d.click_text("Home");
     assert!(
-        d.screen_has("Quit"),
-        "clicking File should open its dropdown"
+        d.screen_has("Clipboard"),
+        "clicking Home should open its dropdown, with the \"Clipboard\" group label visible"
     );
 
     d.dispatch(ctrl_shift_p());
@@ -502,13 +509,15 @@ pub fn palette_chord_closes_an_open_menu<D: ConformanceDriver + DriverInput>(d: 
         "Ctrl+Shift+P should open the command palette even with a dropdown open"
     );
     assert!(
-        !d.screen_has("Quit"),
-        "opening the palette should close the File dropdown"
+        !d.screen_has("Clipboard"),
+        "opening the palette should close the Home dropdown — unlike \"Font\", \"Clipboard\" \
+         is only ever a group label, never a catalog command's own name, so it can't leak back \
+         onto the screen through the palette's own (unfiltered) command list"
     );
 
     ConformanceDriver::press_named(d, NamedKey::Escape);
     assert!(
-        !d.screen_has("Quit"),
+        !d.screen_has("Clipboard"),
         "closing the palette should not bring the dropdown back"
     );
 }
@@ -1560,4 +1569,123 @@ pub fn disabled_ribbon_button_refuses_to_run<D: ConformanceDriver + DriverInput>
         "the Insert tab's own Toolbar should still be on screen \
          afterward — nothing should have closed or switched tabs"
     );
+}
+
+/// The File backstage (issue #115): a click on the File menu label opens
+/// a full-screen view instead of that menu's own dropdown — confirm the
+/// card gallery's all four cards and the empty "Recent" placeholder are
+/// on screen, that a plain nav row ("Info") runs through and closes it,
+/// that "Blank workbook" actually switches to a fresh document (the
+/// sample's own "Item" label is gone afterward), and that reopening it
+/// twice more proves both Back and Escape return to the sheet. Needs
+/// `CalcApp::with_sample()` as its fixture, so there's sample content on
+/// screen whose disappearance proves `file.new` really ran.
+pub fn file_backstage_opens_and_routes_nav_and_cards<D: ConformanceDriver>(d: &mut D) {
+    assert!(
+        d.screen_has("Item"),
+        "the sample workbook's own A1 label should be on screen before anything is clicked"
+    );
+
+    d.click_text("File");
+    assert!(
+        d.screen_has("Blank workbook"),
+        "clicking File should open the backstage's card gallery, not its old dropdown"
+    );
+    assert!(d.screen_has("Household Budget"));
+    assert!(d.screen_has("Quarterly Sales Dashboard"));
+    assert!(d.screen_has("Gradebook"));
+    assert!(
+        d.screen_has("Recent"),
+        "the backstage should show a \"Recent\" section under the New gallery \
+         (its exact contents — empty vs a real MRU entry — depend on real \
+         persisted state `ScopedConfigHome` isolates per test, not asserted here)"
+    );
+
+    // A plain nav row (no catalog id needing a dialog this headless
+    // driver can't answer) runs straight through and closes the
+    // backstage — `file.properties` just returns metadata.
+    d.click_text("Info");
+    assert!(
+        !d.screen_has("Blank workbook"),
+        "running a nav row's own command should have closed the backstage"
+    );
+
+    // Reopen and pick "Blank workbook": the sample's own "Item" label
+    // should be gone once the fresh document this created is active.
+    d.click_text("File");
+    d.click_text("Blank workbook");
+    assert!(
+        !d.screen_has("Blank workbook"),
+        "picking a card should have closed the backstage too"
+    );
+    assert!(
+        !d.screen_has("Item"),
+        "the new blank workbook `file.new` just switched to should have replaced \
+         the sample's own content on screen"
+    );
+
+    // Reopen once more: clicking "Back" returns to the sheet.
+    d.click_text("File");
+    d.click_text("Back");
+    assert!(
+        !d.screen_has("Household Budget"),
+        "clicking Back should have closed the backstage"
+    );
+
+    // And once more: Escape does too.
+    d.click_text("File");
+    assert!(d.screen_has("Household Budget"));
+    d.press_named(NamedKey::Escape);
+    assert!(
+        !d.screen_has("Household Budget"),
+        "Escape should have closed the backstage, same as clicking Back"
+    );
+}
+
+/// An open `crate::file_backstage` MRU store pointed at a scratch
+/// directory instead of the real one — [`scoped_config_home`]'s own
+/// `Drop` impl restores/removes it. Not itself a scenario (its own
+/// constructor is a free function below, not a `pub fn` this file's
+/// registration guard would mistake for one — see that guard's own
+/// `scenario_names` doc for why an *associated* `pub fn` here would be
+/// misparsed as a fifth top-level scenario needing its own registration
+/// in every runner).
+pub struct ScopedConfigHome {
+    dir: std::path::PathBuf,
+}
+
+/// Points `crate::file_backstage`'s own MRU persistence
+/// (`QUADRACALC_CONFIG_HOME` — see that module's `recent_store_path`
+/// doc) at a scratch directory unique to this process and `label`, for
+/// the span of one test, instead of the real config directory every
+/// other process on the machine (including every *other* test binary
+/// — each `tests/conformance_*.rs` runner is its own process) shares.
+/// The returned guard's `Drop` restores/removes the env var and deletes
+/// the directory whether the test holding it panics or not — every
+/// runner's own `file_backstage_opens_and_routes_nav_and_cards` wrapper
+/// holds one for exactly that long.
+pub fn scoped_config_home(label: &str) -> ScopedConfigHome {
+    let dir = std::env::temp_dir().join(format!(
+        "quadracalc-backstage-test-{label}-{}",
+        std::process::id()
+    ));
+    // SAFETY: each runner binary's own backstage scenario is the only
+    // test in that process that ever reads or writes
+    // `QUADRACALC_CONFIG_HOME` (no other scenario touches
+    // `crate::file_backstage` at all), so no other thread in this
+    // process can observe a half-set value.
+    unsafe {
+        std::env::set_var("QUADRACALC_CONFIG_HOME", &dir);
+    }
+    ScopedConfigHome { dir }
+}
+
+impl Drop for ScopedConfigHome {
+    fn drop(&mut self) {
+        // SAFETY: see `scoped_config_home`'s own comment.
+        unsafe {
+            std::env::remove_var("QUADRACALC_CONFIG_HOME");
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }

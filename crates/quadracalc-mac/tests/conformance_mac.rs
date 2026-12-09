@@ -315,3 +315,10 @@ fn mac_disabled_ribbon_button_refuses_to_run() {
     let mut driver = MacDriver::new(CalcApp::new(), 6000, H);
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }
+
+#[test]
+fn mac_file_backstage_opens_and_routes_nav_and_cards() {
+    let _guard = scenarios::scoped_config_home("mac");
+    let mut driver = MacDriver::new(CalcApp::with_sample().unwrap(), W, H);
+    scenarios::file_backstage_opens_and_routes_nav_and_cards(&mut driver);
+}
