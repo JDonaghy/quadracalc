@@ -1658,18 +1658,15 @@ pub fn file_backstage_opens_and_routes_nav_and_cards<D: ConformanceDriver>(d: &m
 /// A scratch `crate::file_backstage` MRU store, unique to this process
 /// and a caller-chosen label, for the span of one test — the directory
 /// [`scratch_recent_store`] creates and whose `Drop` impl deletes it
-/// again. Not itself a scenario (its own constructor is a free function
-/// below, not a `pub fn` this file's registration guard would mistake
-/// for one — see that guard's own `scenario_names` doc for why an
-/// *associated* `pub fn` here would be misparsed as a fifth top-level
-/// scenario needing its own registration in every runner).
+/// again. Not itself a scenario: its methods are `pub(crate)`, never
+/// `pub`, because the registration guard's `scenario_names` treats every
+/// line starting with `pub fn ` in this file as a scenario that each
+/// runner has to call.
 ///
-/// Unlike the process-global `QUADRACALC_CONFIG_HOME` env var this
-/// replaced, nothing here is shared mutable state: each caller points
-/// its own `CalcApp` at [`Self::path`] through
-/// `CalcApp::set_recent_store_path` instead, so two tests running on
-/// different threads in the same process (cargo's default) never race
-/// on the same global.
+/// Nothing here is shared mutable state. Each caller points its own
+/// `CalcApp` at [`Self::path`] through `CalcApp::set_recent_store_path`,
+/// so two tests running on different threads in the same process
+/// (cargo's default) never race on a global.
 pub struct ScratchRecentStore {
     dir: std::path::PathBuf,
 }
@@ -1680,7 +1677,7 @@ impl ScratchRecentStore {
     /// itself (matching `file_backstage::default_recent_store_path`'s
     /// own "...config/quadracalc/recent.json" shape, though nothing here
     /// actually requires that shape).
-    pub fn path(&self) -> std::path::PathBuf {
+    pub(crate) fn path(&self) -> std::path::PathBuf {
         self.dir.join("recent.json")
     }
 }
