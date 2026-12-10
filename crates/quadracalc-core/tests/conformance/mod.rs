@@ -1598,7 +1598,7 @@ pub fn file_backstage_opens_and_routes_nav_and_cards<D: ConformanceDriver>(d: &m
         d.screen_has("Recent"),
         "the backstage should show a \"Recent\" section under the New gallery \
          (its exact contents — empty vs a real MRU entry — depend on real \
-         persisted state `ScopedConfigHome` isolates per test, not asserted here)"
+         persisted state `ScratchRecentStore` isolates per test, not asserted here)"
     );
 
     // A plain nav row (no catalog id needing a dialog this headless
@@ -1624,6 +1624,19 @@ pub fn file_backstage_opens_and_routes_nav_and_cards<D: ConformanceDriver>(d: &m
          the sample's own content on screen"
     );
 
+    // Reopen and pick a real template card ("Household Budget"), not just
+    // "Blank workbook": its own seeded header row should land on the fresh
+    // document `file.new` just switched to, proving `Template::seed`
+    // really ran against it (`Self::apply_backstage_template`'s own
+    // "only seed once `file.new` left no error behind" check).
+    d.click_text("File");
+    d.click_text("Household Budget");
+    assert!(
+        d.screen_has("Category"),
+        "picking the Household Budget card should have seeded its own \
+         header row onto the fresh document"
+    );
+
     // Reopen once more: clicking "Back" returns to the sheet.
     d.click_text("File");
     d.click_text("Back");
@@ -1642,50 +1655,58 @@ pub fn file_backstage_opens_and_routes_nav_and_cards<D: ConformanceDriver>(d: &m
     );
 }
 
-/// An open `crate::file_backstage` MRU store pointed at a scratch
-/// directory instead of the real one — [`scoped_config_home`]'s own
-/// `Drop` impl restores/removes it. Not itself a scenario (its own
-/// constructor is a free function below, not a `pub fn` this file's
-/// registration guard would mistake for one — see that guard's own
-/// `scenario_names` doc for why an *associated* `pub fn` here would be
-/// misparsed as a fifth top-level scenario needing its own registration
-/// in every runner).
-pub struct ScopedConfigHome {
+/// A scratch `crate::file_backstage` MRU store, unique to this process
+/// and a caller-chosen label, for the span of one test — the directory
+/// [`scratch_recent_store`] creates and whose `Drop` impl deletes it
+/// again. Not itself a scenario (its own constructor is a free function
+/// below, not a `pub fn` this file's registration guard would mistake
+/// for one — see that guard's own `scenario_names` doc for why an
+/// *associated* `pub fn` here would be misparsed as a fifth top-level
+/// scenario needing its own registration in every runner).
+///
+/// Unlike the process-global `QUADRACALC_CONFIG_HOME` env var this
+/// replaced, nothing here is shared mutable state: each caller points
+/// its own `CalcApp` at [`Self::path`] through
+/// `CalcApp::set_recent_store_path` instead, so two tests running on
+/// different threads in the same process (cargo's default) never race
+/// on the same global.
+pub struct ScratchRecentStore {
     dir: std::path::PathBuf,
 }
 
-/// Points `crate::file_backstage`'s own MRU persistence
-/// (`QUADRACALC_CONFIG_HOME` — see that module's `recent_store_path`
-/// doc) at a scratch directory unique to this process and `label`, for
-/// the span of one test, instead of the real config directory every
-/// other process on the machine (including every *other* test binary
-/// — each `tests/conformance_*.rs` runner is its own process) shares.
-/// The returned guard's `Drop` restores/removes the env var and deletes
-/// the directory whether the test holding it panics or not — every
-/// runner's own `file_backstage_opens_and_routes_nav_and_cards` wrapper
-/// holds one for exactly that long.
-pub fn scoped_config_home(label: &str) -> ScopedConfigHome {
+impl ScratchRecentStore {
+    /// Where `CalcApp::set_recent_store_path` should point — a file
+    /// under this guard's own scratch directory, not the directory
+    /// itself (matching `file_backstage::default_recent_store_path`'s
+    /// own "...config/quadracalc/recent.json" shape, though nothing here
+    /// actually requires that shape).
+    pub fn path(&self) -> std::path::PathBuf {
+        self.dir.join("recent.json")
+    }
+}
+
+/// Creates (but doesn't yet touch on disk — `file_backstage::record_recent`
+/// does that on first write) a scratch directory unique to this process
+/// and `label`, for one test's `CalcApp` to persist its "Recent" MRU
+/// list under instead of the real config directory every other process
+/// on the machine (including every *other* test binary — each
+/// `tests/conformance_*.rs` runner is its own process) shares. The
+/// returned guard's `Drop` deletes the directory whether the test
+/// holding it panics or not — every runner's own
+/// `file_backstage_opens_and_routes_nav_and_cards` wrapper holds one for
+/// exactly that long, passing `guard.path()` to
+/// `CalcApp::set_recent_store_path` right after constructing the app and
+/// before handing it to that backend's driver.
+pub fn scratch_recent_store(label: &str) -> ScratchRecentStore {
     let dir = std::env::temp_dir().join(format!(
         "quadracalc-backstage-test-{label}-{}",
         std::process::id()
     ));
-    // SAFETY: each runner binary's own backstage scenario is the only
-    // test in that process that ever reads or writes
-    // `QUADRACALC_CONFIG_HOME` (no other scenario touches
-    // `crate::file_backstage` at all), so no other thread in this
-    // process can observe a half-set value.
-    unsafe {
-        std::env::set_var("QUADRACALC_CONFIG_HOME", &dir);
-    }
-    ScopedConfigHome { dir }
+    ScratchRecentStore { dir }
 }
 
-impl Drop for ScopedConfigHome {
+impl Drop for ScratchRecentStore {
     fn drop(&mut self) {
-        // SAFETY: see `scoped_config_home`'s own comment.
-        unsafe {
-            std::env::remove_var("QUADRACALC_CONFIG_HOME");
-        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

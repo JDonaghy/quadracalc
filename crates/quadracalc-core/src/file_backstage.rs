@@ -62,17 +62,25 @@
 //! already seeds its own demo sheet from.
 //!
 //! "Recent" is a small most-recently-used list, capped at
-//! [`MAX_RECENT`] entries, persisted as plain JSON under this app's own
-//! config directory ([`recent_store_path`]) rather than through any
-//! engine or quadraui facility — neither has one. [`record_recent`] is
-//! `app.rs`'s hook to call it: once after a successful `file.open`
-//! (`CalcApp::open_path`) and once after a successful `file.saveAs`
-//! (`CalcApp::save_as`), the two places a path becomes known. A write
-//! failure (no config dir resolvable, no permission) is silently
-//! dropped — same "best effort, never surfaced as an app error" choice
-//! `Session`'s own autosave-adjacent paths make — so a sandboxed or
-//! read-only environment just always shows "No recent workbooks yet."
-//! instead of failing to open backstage at all.
+//! [`MAX_RECENT`] entries, persisted as plain JSON at a store path the
+//! caller supplies rather than through any engine or quadraui facility
+//! — neither has one. [`record_recent`] is `app.rs`'s hook to call it:
+//! once after a successful `file.open` (`CalcApp::open_path`) and once
+//! after a successful `file.saveAs` (`CalcApp::save_as`), the two places
+//! a path becomes known. `CalcApp` owns the store path itself
+//! (`CalcApp::recent_store`, `None` by default — see that field's own
+//! doc for why — and set through `CalcApp::set_recent_store_path`,
+//! which each of this workspace's four binaries calls once at startup
+//! with [`default_recent_store_path`]) rather than this module reading
+//! an environment variable directly — that keeps every test's isolation
+//! a plain constructor argument instead of a process-global
+//! `std::env::set_var`, which under cargo's threaded test runner would
+//! race every other test in the same binary that also touches this
+//! module. A write failure (no config dir resolvable, no permission) is
+//! silently dropped — same "best effort, never surfaced as an app
+//! error" choice `Session`'s own autosave-adjacent paths make — so a
+//! sandboxed or read-only environment just always shows "No recent
+//! workbooks yet." instead of failing to open backstage at all.
 
 use gridcraft_engine::Session;
 use quadraui::{Decoration, Icon, ListItem, ListView, StyledText, WidgetId};
@@ -261,9 +269,9 @@ impl Template {
 }
 
 /// One most-recently-used workbook — a path and the display name
-/// [`crate::menu`]-driven saves/opens already know, not re-derived from
-/// the path here, so a path whose last component isn't its "real" name
-/// (unlikely, but `CalcApp` owns that decision) isn't guessed at twice.
+/// `app.rs`'s own `CalcApp::recent_display_name` derives from it (the
+/// path's own file name) at the moment [`record_recent`] is called, not
+/// re-derived here on every read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentEntry {
     pub path: String,
@@ -283,18 +291,21 @@ pub struct Backstage {
 
 impl Backstage {
     /// Opens on "Home", the reference screenshot's own default
-    /// selection.
-    pub fn open() -> Self {
+    /// selection. `store` is `CalcApp::recent_store`'s own value —
+    /// `None` disables the MRU list entirely (always "No recent
+    /// workbooks yet."), rather than this module guessing at a path on
+    /// its own.
+    pub fn open(store: Option<&std::path::Path>) -> Self {
         Self {
             selected: NavItem::Home,
-            recent: load_recent(),
+            recent: load_recent(store),
         }
     }
 }
 
 /// This frame's nav rail: "Back" (index `0`) followed by [`NAV_ITEMS`]
 /// in order, `selected`'s row highlighted. `app.rs` resolves a click
-/// against the exact same list — see its own `handle_backstage_click`.
+/// against the exact same list — see its own `handle_backstage_event`.
 pub fn nav_rail(selected: NavItem) -> ListView {
     let mut items = vec![ListItem {
         text: StyledText::plain("Back"),
@@ -426,27 +437,26 @@ pub fn recent_list(recent: &[RecentEntry]) -> ListView {
     }
 }
 
-/// Where [`load_recent`]/[`record_recent`] keep the MRU list: a plain
-/// JSON array of `{"path": ..., "name": ...}` objects under this app's
-/// own config directory. Resolved from the environment directly
-/// (`QUADRACALC_CONFIG_HOME` first, then `XDG_CONFIG_HOME`, else
-/// `HOME`/.config, else `APPDATA` on Windows) rather than a `dirs`-style
-/// crate — nothing else in this crate touches the filesystem outside
-/// the engine's own `Session::execute`, so one small resolver here is
-/// less than a new dependency would be. `None` when no candidate
-/// environment variable is set at all (every desktop platform this app
-/// targets sets at least one), which both reader and writer below treat
-/// as "nothing persisted" rather than an error.
+/// The real "Recent" store path, wired through `CalcApp::default_recent_store_path`
+/// to each binary's own `main()` (see `CalcApp::recent_store`'s own
+/// doc for why that opt-in exists, rather than this landing in
+/// `CalcApp::new` directly): a plain JSON array of
+/// `{"path": ..., "name": ...}` objects under this app's own config
+/// directory. Resolved from the environment directly (`XDG_CONFIG_HOME`
+/// first, else `HOME`/.config, else `APPDATA` on Windows) rather than a
+/// `dirs`-style crate — nothing else in this crate touches the
+/// filesystem outside the engine's own `Session::execute`, so one small
+/// resolver here is less than a new dependency would be. `None` when no
+/// candidate environment variable is set at all (every desktop platform
+/// this app targets sets at least one), which both reader and writer
+/// below treat as "nothing persisted" rather than an error.
 ///
-/// `QUADRACALC_CONFIG_HOME` exists only so a test can point this at a
-/// scratch directory instead of the real one — every scenario in
-/// `tests/conformance/mod.rs` that opens the backstage sets it (see
-/// `file_backstage_opens_and_routes_nav_and_cards`'s own runner
-/// wrappers); nothing in normal use ever needs to set it.
-fn recent_store_path() -> Option<PathBuf> {
-    let base = std::env::var_os("QUADRACALC_CONFIG_HOME")
+/// Nothing in this module calls this itself; a test fixture that wants
+/// isolation calls `CalcApp::set_recent_store_path` with a scratch path
+/// instead of this real one.
+pub fn default_recent_store_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
     Some(base.join("quadracalc").join("recent.json"))
@@ -462,14 +472,15 @@ fn recent_entry_from_json(value: &Value) -> Option<RecentEntry> {
     Some(RecentEntry { path, name })
 }
 
-/// Every persisted [`RecentEntry`], most-recent-first — an empty list on
-/// a fresh install, a missing/corrupt store, or an environment
-/// [`recent_store_path`] can't resolve a directory from at all. Never
+/// Every [`RecentEntry`] persisted at `store`, most-recent-first — an
+/// empty list when `store` is `None` (the MRU list disabled entirely —
+/// `CalcApp::set_recent_store_path(None)`, or any fixture that never
+/// sets one), or on a fresh install, a missing/corrupt file there. Never
 /// surfaced as an app error: a read failure here means "nothing to
 /// show", the same as `crate::sidebar::fetch_names`'s own "no open
 /// workbook" fallback.
-pub fn load_recent() -> Vec<RecentEntry> {
-    let Some(path) = recent_store_path() else {
+pub fn load_recent(store: Option<&std::path::Path>) -> Vec<RecentEntry> {
+    let Some(path) = store else {
         return Vec::new();
     };
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -484,17 +495,22 @@ pub fn load_recent() -> Vec<RecentEntry> {
     array.iter().filter_map(recent_entry_from_json).collect()
 }
 
-/// Record `path`/`name` as the most recent workbook, moving it to the
-/// front if it was already in the list, then persist — called once
-/// after a successful `file.open` and once after a successful
+/// Record `path`/`name` as the most recent workbook at `store`, moving
+/// it to the front if it was already in the list, then persist — called
+/// once after a successful `file.open` and once after a successful
 /// `file.saveAs` (`app.rs`'s own `CalcApp::open_path`/`CalcApp::save_as`,
-/// the two places a path becomes known). A write failure (no resolvable
-/// config directory, no permission) is silently dropped, same "best
-/// effort" choice [`load_recent`]'s own doc explains — the in-memory
-/// list this still returns is what the caller's own state should hold
-/// regardless of whether the write actually landed.
-pub fn record_recent(path: &str, name: &str) -> Vec<RecentEntry> {
-    let mut list = load_recent();
+/// the two places a path becomes known), both passing `self.recent_store`.
+/// A no-op returning the untouched (empty) list when `store` is `None` —
+/// the same "MRU disabled" case [`load_recent`]'s own doc explains. A
+/// write failure with `store: Some(..)` (no resolvable parent directory,
+/// no permission) is silently dropped, same "best effort" choice; the
+/// in-memory list this still returns is what the caller's own state
+/// should hold regardless of whether the write actually landed.
+pub fn record_recent(store: Option<&std::path::Path>, path: &str, name: &str) -> Vec<RecentEntry> {
+    let Some(store) = store else {
+        return Vec::new();
+    };
+    let mut list = load_recent(Some(store));
     list.retain(|entry| entry.path != path);
     list.insert(
         0,
@@ -504,13 +520,11 @@ pub fn record_recent(path: &str, name: &str) -> Vec<RecentEntry> {
         },
     );
     list.truncate(MAX_RECENT);
-    if let Some(store) = recent_store_path() {
-        if let Some(parent) = store.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let json = Value::Array(list.iter().map(recent_entry_to_json).collect());
-        let _ = std::fs::write(store, json.to_string());
+    if let Some(parent) = store.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
+    let json = Value::Array(list.iter().map(recent_entry_to_json).collect());
+    let _ = std::fs::write(store, json.to_string());
     list
 }
 
