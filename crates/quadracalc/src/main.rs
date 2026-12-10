@@ -19,7 +19,12 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    let app = quadracalc_core::CalcApp::from_args(&args)?;
+    let mut app = quadracalc_core::CalcApp::from_args(&args)?;
+    // Opt into the File backstage's "Recent" MRU list — `CalcApp::new`'s
+    // own default leaves it disabled, since the library has no way to
+    // tell this real run apart from a unit test or fixture; see
+    // `CalcApp::set_recent_store_path`'s own doc.
+    app.set_recent_store_path(quadracalc_core::CalcApp::default_recent_store_path());
 
     if !args.mcp {
         quadraui::tui::run(app)?;

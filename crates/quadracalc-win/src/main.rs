@@ -38,13 +38,18 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let app = match quadracalc_core::CalcApp::from_args(&args) {
+    let mut app = match quadracalc_core::CalcApp::from_args(&args) {
         Ok(app) => app,
         Err(e) => {
             eprintln!("quadracalc: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
+    // Opt into the File backstage's "Recent" MRU list — `CalcApp::new`'s
+    // own default leaves it disabled, since the library has no way to
+    // tell this real run apart from a unit test or fixture; see
+    // `CalcApp::set_recent_store_path`'s own doc.
+    app.set_recent_store_path(quadracalc_core::CalcApp::default_recent_store_path());
 
     if !args.mcp {
         return match quadraui::win::run_with(app, run_config()) {

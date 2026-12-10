@@ -292,6 +292,21 @@ pub struct CalcApp {
     /// instead of the grid while `Some`, and the whole sheet view is
     /// hidden rather than painted underneath it.
     backstage: Option<Backstage>,
+    /// Where [`file_backstage::record_recent`]/[`file_backstage::load_recent`]
+    /// persist the "Recent" MRU list — `None` disables it outright
+    /// (always "No recent workbooks yet.", and `open_path`/`save_as`
+    /// skip the write entirely). `None` in every `CalcApp` [`Self::new`]
+    /// builds, on purpose: this struct has no way to tell a throwaway
+    /// `CalcApp` built by a unit test or a fixture apart from one a real
+    /// binary's `main()` is about to hand to `quadraui::{tui,gtk,macos,
+    /// win}::run`, so persistence has to be an explicit opt-in rather
+    /// than a default every caller must remember to opt back *out* of.
+    /// [`Self::set_recent_store_path`] is that opt-in — each binary's own
+    /// `main()` calls it once at startup with
+    /// [`Self::default_recent_store_path`]; a test that wants a working
+    /// "Recent" list (only the file-backstage conformance scenario does)
+    /// points it at a scratch file instead.
+    recent_store: Option<std::path::PathBuf>,
 }
 
 /// What finishes once every pending `CalcApp::quit_dialog`/
@@ -509,7 +524,29 @@ impl CalcApp {
             pending_close_reissue: None,
             point_mode: None,
             backstage: None,
+            recent_store: None,
         }
+    }
+
+    /// Point [`Self::recent_store`] somewhere else — `None` (`new`'s own
+    /// default) disables the "Recent" MRU list entirely; `Some` enables
+    /// it at that path. Each of this workspace's four binaries calls
+    /// this once at startup with [`Self::default_recent_store_path`];
+    /// the conformance backstage scenario instead points this at a
+    /// scratch file it owns, so it can assert on a real entry without
+    /// ever touching the real one.
+    pub fn set_recent_store_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.recent_store = path;
+    }
+
+    /// The real "Recent" MRU store path — under this app's own config
+    /// directory, resolved from the environment (see
+    /// [`file_backstage::default_recent_store_path`]'s own doc). Not
+    /// wired in automatically by [`Self::new`] — see
+    /// [`Self::set_recent_store_path`]'s own doc for why — so each
+    /// binary's `main()` passes this to that setter itself.
+    pub fn default_recent_store_path() -> Option<std::path::PathBuf> {
+        file_backstage::default_recent_store_path()
     }
 
     /// A workbook with a sample sheet worth a first look: a frozen label
@@ -720,7 +757,11 @@ impl CalcApp {
         if !warnings.is_empty() {
             self.error = Some(warnings.join("\n\n"));
         }
-        file_backstage::record_recent(path, &Self::recent_display_name(path));
+        file_backstage::record_recent(
+            self.recent_store.as_deref(),
+            path,
+            &Self::recent_display_name(path),
+        );
         Ok(())
     }
 
@@ -756,7 +797,11 @@ impl CalcApp {
     /// its file (later plain `save()` calls write back here).
     pub fn save_as(&mut self, path: &str) -> anyhow::Result<()> {
         self.execute("file.saveAs", json!({ "path": path }))?;
-        file_backstage::record_recent(path, &Self::recent_display_name(path));
+        file_backstage::record_recent(
+            self.recent_store.as_deref(),
+            path,
+            &Self::recent_display_name(path),
+        );
         Ok(())
     }
 
@@ -2751,7 +2796,7 @@ impl AppLogic for CalcApp {
                     // *closed* instead of reopening backstage.
                     self.app_menu.dismiss(backend);
                     self.app_menu_state.view = None;
-                    self.backstage = Some(Backstage::open());
+                    self.backstage = Some(Backstage::open(self.recent_store.as_deref()));
                     self.refresh(backend);
                     return Reaction::Redraw;
                 }
@@ -5037,7 +5082,14 @@ impl CalcApp {
     /// card's own first step — see `crate::file_backstage`'s module doc)
     /// through the same [`Self::run_command_id`] dispatch a menu click
     /// uses, then seed the picked [`Template`](file_backstage::Template)'s
-    /// own cells, if any, on the fresh document it just switched to.
+    /// own cells, if any, on the fresh document it just switched to —
+    /// but only when `file.new` actually left no error behind.
+    /// `run_command_id` always returns `Reaction::Redraw` whether or not
+    /// the command it ran succeeded, so `self.error` (which it sets on
+    /// failure, and `refresh` would otherwise just show) is the only
+    /// signal here; skipping the seed on a failure keeps a template pick
+    /// from ever overwriting the still-active document instead of the
+    /// fresh one `file.new` was supposed to have switched to.
     fn apply_backstage_template(
         &mut self,
         template: file_backstage::Template,
@@ -5045,7 +5097,9 @@ impl CalcApp {
     ) -> Reaction {
         self.backstage = None;
         let reaction = self.run_command_id("file.new", backend);
-        template.seed(&mut self.session);
+        if self.error.is_none() {
+            template.seed(&mut self.session);
+        }
         self.refresh(backend);
         reaction
     }

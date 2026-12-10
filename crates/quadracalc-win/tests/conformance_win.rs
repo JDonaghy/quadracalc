@@ -320,9 +320,17 @@ fn win_disabled_ribbon_button_refuses_to_run() {
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }
 
+/// Points this app's own MRU persistence at a scratch directory for the
+/// span of this test, rather than the real
+/// `~/.config/quadracalc/recent.json` every other process on this
+/// machine shares — see `CalcApp::recent_store`'s own doc. The guard's
+/// `Drop` deletes the scratch directory whether the scenario panics or
+/// not.
 #[test]
 fn win_file_backstage_opens_and_routes_nav_and_cards() {
-    let _guard = scenarios::scoped_config_home("win");
-    let mut driver = WinDriver::new(CalcApp::with_sample().unwrap(), W, H);
+    let guard = scenarios::scratch_recent_store("win");
+    let mut app = CalcApp::with_sample().unwrap();
+    app.set_recent_store_path(Some(guard.path()));
+    let mut driver = WinDriver::new(app, W, H);
     scenarios::file_backstage_opens_and_routes_nav_and_cards(&mut driver);
 }
