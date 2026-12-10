@@ -757,12 +757,22 @@ impl CalcApp {
         if !warnings.is_empty() {
             self.error = Some(warnings.join("\n\n"));
         }
+        self.record_recent(path);
+        Ok(())
+    }
+
+    /// Adds `path` to the File view's Recent list, made absolute first
+    /// so a relative path still reopens from another working directory.
+    fn record_recent(&self, path: &str) {
+        let absolute = std::path::absolute(path)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_string))
+            .unwrap_or_else(|| path.to_string());
         file_backstage::record_recent(
             self.recent_store.as_deref(),
-            path,
+            &absolute,
             &Self::recent_display_name(path),
         );
-        Ok(())
     }
 
     /// The display name [`file_backstage::record_recent`] shows in the
@@ -797,11 +807,7 @@ impl CalcApp {
     /// its file (later plain `save()` calls write back here).
     pub fn save_as(&mut self, path: &str) -> anyhow::Result<()> {
         self.execute("file.saveAs", json!({ "path": path }))?;
-        file_backstage::record_recent(
-            self.recent_store.as_deref(),
-            path,
-            &Self::recent_display_name(path),
-        );
+        self.record_recent(path);
         Ok(())
     }
 
@@ -4974,6 +4980,15 @@ impl CalcApp {
             self.refresh(backend);
             return Reaction::Redraw;
         }
+        // The File view is a screen, not a modal: the window's close
+        // button and Ctrl+Q / Cmd+Q still quit from it. GTK and Windows
+        // treat anything but `Exit` from `WindowClose` as a veto, so this
+        // must not fall through to `Reaction::Continue`. Close the view
+        // first so a dirty-workbook confirmation paints over the sheet.
+        if matches!(event, UiEvent::WindowClose) || Self::is_quit_chord(event) {
+            self.backstage = None;
+            return self.request_quit(backend);
+        }
         // Two clicks landing close together positionally and in time (as
         // happens in tests, and when a user double-clicks a nav row) get
         // delivered as `DoubleClick` instead of a second `MouseDown` — treat
@@ -5476,6 +5491,55 @@ mod tests {
             "file.close's saveChanges request should have opened the quit dialog"
         );
         assert!(app.session.ui_requests.is_empty());
+    }
+
+    /// The window's close button exits from the File view when nothing
+    /// is unsaved, rather than the view swallowing it (a veto on GTK
+    /// and Windows).
+    #[test]
+    fn window_close_from_the_file_view_exits_a_clean_workbook() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.backstage = Some(Backstage::open(None));
+        let reaction = app.handle(UiEvent::WindowClose, &mut b);
+        assert!(matches!(reaction, Reaction::Exit), "got {reaction:?}");
+        assert!(app.backstage.is_none());
+    }
+
+    /// With unsaved changes, closing the window from the File view
+    /// leaves the view and asks to save first.
+    #[test]
+    fn window_close_from_the_file_view_asks_about_a_dirty_workbook() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.set_cell("A1", "x").unwrap();
+        app.backstage = Some(Backstage::open(None));
+        let reaction = app.handle(UiEvent::WindowClose, &mut b);
+        assert!(matches!(reaction, Reaction::Redraw), "got {reaction:?}");
+        assert!(app.backstage.is_none());
+        assert!(app.quit_dialog.is_some());
+    }
+
+    /// Ctrl+Q quits from the File view too.
+    #[test]
+    fn ctrl_q_from_the_file_view_quits() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.backstage = Some(Backstage::open(None));
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let reaction = app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char('q'),
+                modifiers: ctrl,
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert!(matches!(reaction, Reaction::Exit), "got {reaction:?}");
+        assert!(app.backstage.is_none());
     }
 
     /// `file.open`'s own `warnings` land on the status line through
