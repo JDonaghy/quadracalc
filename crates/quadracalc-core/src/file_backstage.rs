@@ -546,7 +546,10 @@ mod tests {
         for item in NAV_ITEMS {
             match item {
                 NavItem::Home | NavItem::New => assert_eq!(item.command_id(), None),
-                _ => assert!(item.command_id().is_some(), "{item:?} should have a command id"),
+                _ => assert!(
+                    item.command_id().is_some(),
+                    "{item:?} should have a command id"
+                ),
             }
         }
     }
@@ -575,7 +578,9 @@ mod tests {
         let mut session = Session::new();
         session.new_workbook();
         Template::Blank.seed(&mut session);
-        let cell = session.execute("cell.get", json!({ "cell": "A1" })).unwrap();
+        let cell = session
+            .execute("cell.get", json!({ "cell": "A1" }))
+            .unwrap();
         assert_eq!(cell.get("text").and_then(Value::as_str), Some(""));
     }
 
@@ -584,9 +589,13 @@ mod tests {
         let mut session = Session::new();
         session.new_workbook();
         Template::HouseholdBudget.seed(&mut session);
-        let a1 = session.execute("cell.get", json!({ "cell": "A1" })).unwrap();
+        let a1 = session
+            .execute("cell.get", json!({ "cell": "A1" }))
+            .unwrap();
         assert_eq!(a1.get("text").and_then(Value::as_str), Some("Category"));
-        let b5 = session.execute("cell.get", json!({ "cell": "B5" })).unwrap();
+        let b5 = session
+            .execute("cell.get", json!({ "cell": "B5" }))
+            .unwrap();
         assert_eq!(b5.get("text").and_then(Value::as_str), Some("1750"));
     }
 
@@ -595,7 +604,9 @@ mod tests {
         let mut session = Session::new();
         session.new_workbook();
         Template::QuarterlySalesDashboard.seed(&mut session);
-        let b6 = session.execute("cell.get", json!({ "cell": "B6" })).unwrap();
+        let b6 = session
+            .execute("cell.get", json!({ "cell": "B6" }))
+            .unwrap();
         assert_eq!(b6.get("text").and_then(Value::as_str), Some("58000"));
     }
 
@@ -604,7 +615,9 @@ mod tests {
         let mut session = Session::new();
         session.new_workbook();
         Template::Gradebook.seed(&mut session);
-        let b5 = session.execute("cell.get", json!({ "cell": "B5" })).unwrap();
+        let b5 = session
+            .execute("cell.get", json!({ "cell": "B5" }))
+            .unwrap();
         assert_eq!(b5.get("text").and_then(Value::as_str), Some("85"));
     }
 

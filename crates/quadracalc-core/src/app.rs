@@ -4862,7 +4862,12 @@ impl CalcApp {
     /// [`Self::backstage_layout`]: the nav rail, the selected row's own
     /// label as the content pane's title, the "New" card grid, and the
     /// "Recent" list (or its "No recent workbooks yet." placeholder).
-    fn render_backstage(&self, backstage: &Backstage, layout: &mut ScreenLayout, backend: &dyn Backend) {
+    fn render_backstage(
+        &self,
+        backstage: &Backstage,
+        layout: &mut ScreenLayout,
+        backend: &dyn Backend,
+    ) {
         let bl = Self::backstage_layout(backend);
         layout.push(Surface::Widget {
             rect: bl.nav,
@@ -4944,11 +4949,15 @@ impl CalcApp {
         let bl = Self::backstage_layout(backend);
         if bl.nav.contains(*position) {
             let rail = file_backstage::nav_rail(
-                self.backstage.as_ref().map(|b| b.selected).unwrap_or(NavItem::Home),
+                self.backstage
+                    .as_ref()
+                    .map(|b| b.selected)
+                    .unwrap_or(NavItem::Home),
             );
             let local = Rect::new(0.0, 0.0, bl.nav.width, bl.nav.height);
             let row_layout = backend.layout_primitive(local, &rail).layout;
-            if let ListViewHit::Item(row) = row_layout.hit_test(position.x - bl.nav.x, position.y - bl.nav.y)
+            if let ListViewHit::Item(row) =
+                row_layout.hit_test(position.x - bl.nav.x, position.y - bl.nav.y)
                 && let Some(hit) = file_backstage::nav_item_at(row)
             {
                 return self.apply_backstage_nav(hit, backend);
