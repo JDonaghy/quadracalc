@@ -36,8 +36,13 @@ quadraui = { version = "0.17.0", default-features = false }
 # for the `[patch]` that keeps them as one package.
 quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "17e26c79001b18be008dc0a0e59bd561344511b6" }
 # GridCraft's engine, used unchanged and pinned by full SHA. Never fork it;
-# upstream any fix to storytold/gridcraft instead.
-gridcraft-engine = { git = "https://github.com/storytold/gridcraft", rev = "3b062063270e37c6f8c1fcbfb2ea206e6d1f868b" }
+# upstream any fix to storytold/gridcraft instead. Re-pinned to
+# storytold/gridcraft main as of 2026-12-10 (#117's follow-up to #113's
+# scan of all 27 `Session::execute` command-id call sites between the
+# prior pin and this rev, which found every registration byte-identical
+# or purely additive — no renames, no removals, no field-shape changes,
+# and the `Session::execute` signature itself unchanged).
+gridcraft-engine = { git = "https://github.com/storytold/gridcraft", rev = "148e8921cb79f3694c6184c0124a18b6e84e7c77" }
 serde_json = "1"
 anyhow = "1"
 quadracalc-core = { path = "crates/quadracalc-core" }
