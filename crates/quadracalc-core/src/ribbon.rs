@@ -100,37 +100,66 @@ pub fn ribbon_tabs(session: &Session) -> Vec<RibbonTabView> {
 /// to a text-only button in that case, the same way Excel's own ribbon
 /// never leaves a button glyph-less by drawing an empty box.
 ///
-/// Deliberately a bare `&'static str` glyph rather than [`Icon::codicon`]:
-/// that constructor only resolves names in quadraui's own curated codicon
-/// subset (`quadraui::codicon_names`), which has no entry for `bold`,
-/// `italic`, `underline`, `filter`, `sort_up`/`sort_down`, `paste` or
-/// `paintbrush` — see
-/// <https://github.com/JDonaghy/quadraui/issues/3255>. Each glyph below is
-/// instead the exact Private-Use-Area codepoint the wider Nerd Font glyph
-/// union (which bundles Font Awesome, Material Design Icons and Codicon
-/// into one patched font, not just quadraui's own bundled subset) already
-/// maps to that icon — verified against an installed Nerd Font's own
-/// `cmap`/`post` tables rather than guessed, the same way this crate's own
-/// icon choice stays out of `gridcraft_engine` (UI-agnostic) and out of
-/// quadraui (no app-specific vocabulary) by living here instead.
+/// Resolved through [`Icon::codicon`] wherever quadraui's bundled codicon
+/// table (`quadraui::codicon_names`, audited for ribbon vocabulary by
+/// <https://github.com/JDonaghy/quadraui/issues/3255>) now has a matching
+/// name — `"bold"`, `"italic"`, `"filter"`, `"arrow-up"`/`"arrow-down"`
+/// (the closest upstream icons to sort-ascending/sort-descending, which
+/// have no dedicated codicon of their own), `"clippy"` (closest to a
+/// dedicated paste glyph, which codicon also lacks), `"paintcan"`
+/// (closest to format-painter/paint-brush) and `"percentage"`. `name`
+/// below is always one of that table's real entries — every one is
+/// covered by [`tests::every_mapped_id_is_a_real_catalog_id`], which
+/// calls every entry below and would panic on the first bad name — so
+/// the `Icon::codicon` call can't actually return `None` at runtime;
+/// `expect` documents that invariant instead of threading another
+/// `Option` back out through this already-`Option`-returning function.
 ///
-/// `formulas.autoSum` has no dedicated Nerd Font glyph worth hunting for,
-/// so it uses the plain Unicode `Σ` character as its own "glyph" —
-/// rendered identically whether or not nerd fonts are enabled.
+/// Two ids still fall back to a direct Private-Use-Area codepoint from
+/// the wider Nerd Font glyph union (which bundles Font Awesome, Material
+/// Design Icons and Codicon into one patched font, not just quadraui's
+/// own bundled subset): `home.underline`, confirmed by #3255's own audit
+/// to have no codicon at all, and `formulas.autoSum`, which has no
+/// dedicated glyph worth hunting for and instead uses the plain Unicode
+/// `Σ` character as its own "glyph" (basic Unicode, not Nerd-Font PUA —
+/// the one id here that paints identically whichever way
+/// `nerd_font_glyphs` is set).
+///
+/// Every fallback string below is short and distinct from the button's
+/// own `label` — e.g. `"B"` for Bold, not `"Bold"` — never literally
+/// repeating it: [`action_button`] only ever paints *one* of
+/// `icon`/`label` at a time (the icon only when `nerd_font_glyphs` is
+/// set), but a future caller painting both side by side (as
+/// `quadraui::primitives::toolbar::action_text`'s `"{icon} {label}"`
+/// format does) still gets a real two-part button rather than the same
+/// word twice.
 pub fn icon_for(id: &str) -> Option<Icon> {
-    let (glyph, fallback) = match id {
-        "home.bold" => ("\u{f032}", "Bold"),
-        "home.italic" => ("\u{f033}", "Italic"),
-        "home.underline" => ("\u{f0cd}", "Underline"),
-        "data.filter" => ("\u{f0b0}", "Filter"),
-        "data.sortAscending" => ("\u{f0de}", "Sort A to Z"),
-        "data.sortDescending" => ("\u{f0dd}", "Sort Z to A"),
-        "edit.paste" => ("\u{f0ea}", "Paste"),
-        "edit.formatPainter" => ("\u{f1fc}", "Format Painter"),
-        "formulas.autoSum" => ("\u{3a3}", "AutoSum"),
+    enum Source {
+        /// A name in quadraui's bundled codicon table.
+        Codicon(&'static str),
+        /// A direct Nerd-Font-union / plain-Unicode codepoint, for an id
+        /// with no codicon match at all — see this fn's own doc.
+        Glyph(&'static str),
+    }
+    let (source, fallback) = match id {
+        "home.bold" => (Source::Codicon("bold"), "B"),
+        "home.italic" => (Source::Codicon("italic"), "I"),
+        "home.underline" => (Source::Glyph("\u{f0cd}"), "U"),
+        "home.percent" => (Source::Codicon("percentage"), "%"),
+        "data.filter" => (Source::Codicon("filter"), "▽"),
+        "data.sortAscending" => (Source::Codicon("arrow-up"), "▲"),
+        "data.sortDescending" => (Source::Codicon("arrow-down"), "▼"),
+        "edit.paste" => (Source::Codicon("clippy"), "Clip"),
+        "edit.formatPainter" => (Source::Codicon("paintcan"), "Paint"),
+        "formulas.autoSum" => (Source::Glyph("\u{3a3}"), "Σ"),
         _ => return None,
     };
-    Some(Icon::new(glyph, fallback))
+    Some(match source {
+        Source::Codicon(name) => Icon::codicon(name, fallback).unwrap_or_else(|| {
+            panic!("{name:?} should be a real quadraui codicon name (icon_for({id:?}))")
+        }),
+        Source::Glyph(glyph) => Icon::new(glyph, fallback),
+    })
 }
 
 /// [`tab_strip`]'s own [`TabBar::id`] — every curated tab's label (see
@@ -180,34 +209,56 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 /// [`ToolbarButton::Action`] per [`Entry`] — `enabled`/`disabled_reason`
 /// carried straight through, so a button greys out for the same reason
 /// the palette's own row for the same id would — with a
-/// [`ToolbarButton::Separator`] between groups and no painted caption
-/// (every group's own name, e.g. "Font"/"Clipboard", is also a real
-/// submenu-trigger label in `crate::menu::home_items`'s own Home
-/// dropdown; painting it here too would make `click_text`/`screen_has`
-/// ambiguous between the two for every backend's own conformance
-/// driver — `home_menu_has_grouped_submenus_with_shortcut_hints` is
-/// exactly that scenario).
+/// [`ToolbarButton::Separator`] between groups and no painted caption.
 ///
 /// Deliberately flat rather than one [`ToolbarButton::Group`] per
-/// [`RibbonGroupView`] (the shape an earlier pass used): quadraui's own
-/// [`Toolbar::focused_index`] focus ring and [`Toolbar::activate_focused`]
-/// are documented as resolving against [`Toolbar::buttons`]'s top-level
-/// slots only — a `Group` child is "never a keyboard focus target
-/// today" per `cell_paint::draw_group_horizontal`'s own doc, and neither
-/// of quadraui's painters (GTK/macOS/Windows's shared one or the TUI
-/// cell rasteriser) passes a focus flag into their own `Group`-child
-/// paint path at all. `CalcApp` drives every ribbon interaction itself
-/// rather than through `quadraui::Interactive` (mouse hit-testing
-/// included — see `CalcApp::handle`'s own ribbon click arm), so issue
-/// #98's keyboard navigation needs every button to actually be a stop
-/// `Toolbar`'s existing plain-field API supports, which means giving up
-/// the bracket frame around each group — `ToolbarButton::Group` chrome
-/// still can't paint a caption either
-/// (<https://github.com/JDonaghy/quadraui/issues/3253>), so this isn't
-/// trading one for the other.
+/// [`RibbonGroupView`] (the boxed, captioned-group shape
+/// <https://github.com/JDonaghy/quadraui/issues/3253> added in quadraui
+/// 0.18.0, and the shape an earlier pass of this function used before
+/// that landed) — three gaps in that primitive's own 0.18.0 contract
+/// each independently rule it out for this app specifically, which
+/// drives every ribbon interaction itself rather than through
+/// `quadraui::Interactive` (mouse hit-testing included — see
+/// `CalcApp::handle`'s own ribbon click arm):
 ///
-/// `nerd_font_glyphs` picks [`icon_for`]'s glyph half when `true`, its
-/// ASCII fallback otherwise — resolved here rather than deferred to a
+/// 1. **Hover/focus visuals silently stop working.** A top-level
+///    `Action`'s hover/focus ring falls back to `Toolbar::hovered_index`/
+///    `focused_index` directly (`native_surface_paint::paint`'s own
+///    `Action` arm, shared by every GUI backend and, via
+///    `interaction_ids`, by the TUI cell painter too) whenever a host
+///    sets those plain fields by hand instead of driving
+///    `quadraui::Interactive`'s own `InteractionState` — exactly what
+///    `CalcApp::render`/`handle` already do for issues #97/#98. A
+///    `Group` *child*'s hover/press tint only ever reads the painter's
+///    `hovered_id`/`pressed_id` *parameters* (`paint_group`'s own
+///    `hovered_id == child.action_id.as_ref()` check) — values
+///    `interaction_ids` resolves solely from `InteractionState`, with no
+///    plain-field fallback at all — and gets no focus ring whatsoever,
+///    at any field. Nesting every button in a `Group` would make
+///    `self.ribbon_hover`/`self.ribbon_focus` (CalcApp's own,
+///    `Interactive`-free hover/keyboard-cursor tracking) paint nothing.
+/// 2. **The caption itself is TUI-only.** `ToolbarButton::Group::caption`'s
+///    own field doc says so, and `Toolbar::measure`'s `Units::Cells` arm
+///    (which reserves the extra row) is explicitly gated the same way —
+///    confirmed by reading `measure`'s own doc comment inline. A GTK/
+///    macOS/Windows ribbon would get the group's bracket/divider chrome
+///    with no "Font"/"Clipboard" text under it at all.
+/// 3. **Big/small button sizing doesn't actually size.**
+///    `ButtonSize::Large`'s own doc: a `Large` *child* of a `Group`
+///    "keeps its stack-sized slot but always paints that same
+///    single-row fitted fallback" on every pixel backend — the
+///    icon-over-label stack Excel's own "big button" look needs only
+///    renders for a top-level `Action`, not a grouped one.
+///
+/// Until quadraui closes these (follow-ups to #3253, filed from this
+/// issue), a boxed/captioned ribbon group would trade a working,
+/// accessible toolbar for a prettier but silently-non-interactive one —
+/// not a trade this module makes. `nerd_font_glyphs` picks [`icon_for`]'s
+/// glyph half when `true` and omits the icon entirely otherwise — not
+/// its ASCII fallback, which exists for a caller painting icon and label
+/// side by side (see [`icon_for`]'s own doc) and would otherwise sit
+/// right next to an identical-looking `label` with nothing to
+/// distinguish the two. Resolved here rather than deferred to a
 /// [`quadraui::ToolbarIcons`] table since `CalcApp::render` has no
 /// `Backend` of its own to read `nerd_fonts_enabled()` from (unlike
 /// `CalcApp::refresh`, which already threads this same flag onto
@@ -247,13 +298,19 @@ pub fn focus_stops(bar: &Toolbar) -> Vec<usize> {
 /// [`toolbar`], split out so it stays a single expression per group
 /// above.
 fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
-    let icon = icon_for(entry.id).map(|icon| {
-        if nerd_font_glyphs {
-            icon.glyph
-        } else {
-            icon.fallback
-        }
-    });
+    // No icon at all when nerd fonts are off, rather than `icon_for`'s
+    // ASCII fallback: that fallback exists for a caller painting icon
+    // and label side by side (see `icon_for`'s own doc), but this
+    // button's `label` is already the full, human-readable text —
+    // painting a short fallback glyph in front of it would either read
+    // as unexplained noise ("B Bold") or, for ids whose old fallback
+    // literally repeated the label, as the doubled-up text this exact
+    // code used to paint ("Paste Paste", "Format Painter Format
+    // Painter").
+    let icon = nerd_font_glyphs
+        .then(|| icon_for(entry.id))
+        .flatten()
+        .map(|icon| icon.glyph);
     ToolbarButton::Action {
         id: WidgetId::new(entry.id),
         label: entry.label.into(),
@@ -379,22 +436,27 @@ mod tests {
         assert_eq!(got, seen);
     }
 
+    /// The exact set of ids [`icon_for`] curates — shared by every test
+    /// below that needs to walk them.
+    const CURATED_ICON_IDS: [&str; 10] = [
+        "home.bold",
+        "home.italic",
+        "home.underline",
+        "home.percent",
+        "data.filter",
+        "data.sortAscending",
+        "data.sortDescending",
+        "edit.paste",
+        "edit.formatPainter",
+        "formulas.autoSum",
+    ];
+
     /// Every [`icon_for`] mapping is a real `CATALOG` id — a typo here
     /// would silently map an icon to a button that doesn't exist.
     #[test]
     fn every_mapped_id_is_a_real_catalog_id() {
         let catalog_ids: Vec<&str> = CATALOG.iter().map(|&(id, _, _, _)| id).collect();
-        for id in [
-            "home.bold",
-            "home.italic",
-            "home.underline",
-            "data.filter",
-            "data.sortAscending",
-            "data.sortDescending",
-            "edit.paste",
-            "edit.formatPainter",
-            "formulas.autoSum",
-        ] {
+        for id in CURATED_ICON_IDS {
             assert!(catalog_ids.contains(&id), "{id} is not in CATALOG");
             assert!(
                 icon_for(id).is_some(),
@@ -403,28 +465,26 @@ mod tests {
         }
     }
 
-    /// Every mapped icon carries a non-empty glyph and a non-empty,
-    /// human-readable `fallback` — never an empty box when nerd fonts are
-    /// off (the TUI default).
+    /// Every mapped icon carries a non-empty glyph and a non-empty
+    /// `fallback`, and that `fallback` is never the id's own catalog
+    /// label — painting `icon` and `label` side by side would otherwise
+    /// literally repeat the same word twice (the exact "Paste Paste" /
+    /// "Format Painter Format Painter" look this issue's own report
+    /// complained about).
     #[test]
-    fn every_mapped_icon_has_a_real_fallback_label() {
-        for id in [
-            "home.bold",
-            "home.italic",
-            "home.underline",
-            "data.filter",
-            "data.sortAscending",
-            "data.sortDescending",
-            "edit.paste",
-            "edit.formatPainter",
-            "formulas.autoSum",
-        ] {
+    fn every_mapped_icons_fallback_is_short_and_distinct_from_its_label() {
+        for id in CURATED_ICON_IDS {
             let icon = icon_for(id).unwrap();
             assert!(!icon.glyph.is_empty(), "{id}'s glyph is empty");
             assert!(!icon.fallback.is_empty(), "{id}'s fallback is empty");
-            assert!(
-                icon.fallback.is_ascii(),
-                "{id}'s fallback {:?} should be a plain text label",
+            let label = CATALOG
+                .iter()
+                .find(|&&(catalog_id, _, _, _)| catalog_id == id)
+                .map(|&(_, _, _, label)| label)
+                .unwrap_or_else(|| panic!("{id} is not in CATALOG"));
+            assert_ne!(
+                icon.fallback, label,
+                "{id}'s fallback {:?} repeats its own label verbatim",
                 icon.fallback
             );
         }
@@ -463,9 +523,9 @@ mod tests {
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let bar = toolbar(home, false);
-        // No `Label` anywhere — see `toolbar`'s own doc for why a
-        // painted group caption would collide with the Home menu
-        // dropdown's own same-named submenu triggers.
+        // No `Label` anywhere — see `toolbar`'s own doc for why this
+        // stays a flat list of `Action`s rather than one
+        // `ToolbarButton::Group` (with a painted caption) per group.
         assert!(
             !bar.buttons
                 .iter()
@@ -502,24 +562,35 @@ mod tests {
         assert_eq!(found, Some(false));
     }
 
+    /// `nerd_font_glyphs` picks the real codicon glyph when `true` and
+    /// omits the icon entirely (`None`, not the ASCII fallback) when
+    /// `false` — see `action_button`'s own doc for why painting the
+    /// fallback next to `label` would look like the exact "Bold Bold"
+    /// double-text this issue's own report complained about.
     #[test]
-    fn toolbar_picks_the_nerd_font_glyph_or_the_ascii_fallback() {
+    fn toolbar_shows_the_codicon_glyph_only_when_nerd_fonts_are_enabled() {
         let s = session();
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
-        let find_icon = |bar: &Toolbar| -> Option<String> {
+        let find_icon = |bar: &Toolbar| -> Option<Option<String>> {
             bar.buttons.iter().find_map(|b| match b {
                 ToolbarButton::Action { id, icon, .. } if id.as_str() == "home.bold" => {
-                    icon.clone()
+                    Some(icon.clone())
                 }
                 _ => None,
             })
         };
         assert_eq!(
             find_icon(&toolbar(home, true)),
-            Some("\u{f032}".to_string())
+            Some(Some("\u{eaa3}".to_string())),
+            "nerd fonts enabled should paint the real \"bold\" codicon glyph"
         );
-        assert_eq!(find_icon(&toolbar(home, false)), Some("Bold".to_string()));
+        assert_eq!(
+            find_icon(&toolbar(home, false)),
+            Some(None),
+            "nerd fonts disabled should omit the icon rather than paint a fallback \
+             that repeats \"Bold\" right next to the button's own label"
+        );
     }
 
     /// [`focus_stops`] lists every enabled `Action` and skips `Label`s,
