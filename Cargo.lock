@@ -3050,9 +3050,9 @@ dependencies = [
 
 [[package]]
 name = "quadraui"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f0d7ec45809dcf61b7d0ebb47cb383c9b8497171c2beb4a0cae4d52ec165612"
+checksum = "c477c0fe572ce944e088815de2e52747eee3a7470cada17aaf8d9e4dd4e78bed"
 dependencies = [
  "arboard",
  "block2",
@@ -3071,6 +3071,8 @@ dependencies = [
  "objc2-user-notifications",
  "pangocairo",
  "pkg-config",
+ "quadraui-editor",
+ "quadraui-text",
  "ratatui",
  "regex",
  "serde",
@@ -3084,12 +3086,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "quadraui-edit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "730578da45a44094e02c308f4395ca7b92320b50847db610e1c0cb7701ff3e7e"
+dependencies = [
+ "quadraui-text",
+]
+
+[[package]]
+name = "quadraui-editor"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39f246a1be6462f233db9e1fbc64cd02fe55066ea2da2607cc130c804216294"
+dependencies = [
+ "quadraui-edit",
+ "quadraui-text",
+ "quadraui-vim",
+ "ropey",
+]
+
+[[package]]
 name = "quadraui-mcp"
 version = "0.1.0"
-source = "git+https://github.com/JDonaghy/quadraui?rev=06c7c19fd0ae48fec20a325dbf636e5aeef362f7#06c7c19fd0ae48fec20a325dbf636e5aeef362f7"
+source = "git+https://github.com/JDonaghy/quadraui?rev=0175473c6f17467b44abfa0e52ba530f630885a3#0175473c6f17467b44abfa0e52ba530f630885a3"
 dependencies = [
  "quadraui",
  "serde_json",
+]
+
+[[package]]
+name = "quadraui-text"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4073862a4818f97d87605f5b53278a76ad30054c19297e502c29c032c3230a7f"
+
+[[package]]
+name = "quadraui-vim"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abcbbfb177f46fe8c60b1be456bd98b2bc2b4db371c8949fab87d6282facbc42"
+dependencies = [
+ "fancy-regex 0.11.0",
+ "quadraui-text",
+ "regex",
+ "unicode-width",
 ]
 
 [[package]]
@@ -3377,6 +3418,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "ropey"
+version = "1.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93411e420bcd1a75ddd1dc3caf18c23155eda2c090631a85af21ba19e97093b5"
+dependencies = [
+ "smallvec",
+ "str_indices",
+]
 
 [[package]]
 name = "roxmltree"
@@ -3681,6 +3732,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "str_indices"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
 name = "strsim"
