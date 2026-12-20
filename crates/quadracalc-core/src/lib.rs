@@ -7,6 +7,7 @@
 //! server use. This crate owns view state (cursor, scroll) and builds quadraui
 //! surfaces; the per-backend binaries only hand [`CalcApp`] to a runner.
 
+mod action;
 mod address;
 pub mod agent;
 mod app;
