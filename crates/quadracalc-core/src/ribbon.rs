@@ -33,7 +33,9 @@
 //! doesn't exist yet, so for now they're simply never shown.
 
 use gridcraft_engine::Session;
-use quadraui::{Icon, TabBar, TabItem, Toolbar, ToolbarButton, WidgetId};
+use quadraui::{
+    ButtonSize, ButtonSpec, ButtonVariant, Icon, TabBar, TabItem, Toolbar, ToolbarButton, WidgetId,
+};
 
 use crate::palette::{self, Entry};
 
@@ -206,97 +208,181 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 }
 
 /// One ribbon tab's body as a quadraui [`Toolbar`]: one
-/// [`ToolbarButton::Action`] per [`Entry`] — `enabled`/`disabled_reason`
-/// carried straight through, so a button greys out for the same reason
-/// the palette's own row for the same id would — with a
-/// [`ToolbarButton::Separator`] between groups and no painted caption.
+/// [`ToolbarButton::Group`] per [`RibbonGroupView`] — boxed, with a
+/// visible `caption` (its `group` name, e.g. "Font", "Clipboard") —
+/// holding one [`ToolbarButton::Action`] per [`Entry`], each sized
+/// [`ButtonSize::Large`] (icon over label, Excel's own "big button"
+/// ribbon look) via [`ButtonSpec`]. `enabled`/`disabled_reason` carry
+/// straight through onto each `Action`'s own legacy fields, so a button
+/// greys out for the same reason the palette's own row for the same id
+/// would.
 ///
-/// Deliberately flat rather than one [`ToolbarButton::Group`] per
-/// [`RibbonGroupView`] (the boxed, captioned-group shape
-/// <https://github.com/JDonaghy/quadraui/issues/3253> added in quadraui
-/// 0.18.0, and the shape an earlier pass of this function used before
-/// that landed) — three gaps in that primitive's own 0.18.0 contract
-/// each independently rule it out for this app specifically, which
-/// drives every ribbon interaction itself rather than through
-/// `quadraui::Interactive` (mouse hit-testing included — see
-/// `CalcApp::handle`'s own ribbon click arm):
+/// This is the boxed/captioned shape
+/// <https://github.com/JDonaghy/quadraui/issues/3253> added, which an
+/// earlier pass of this function avoided because three gaps in that
+/// primitive's own contract each independently ruled it out for an app
+/// that drives every ribbon interaction itself (mouse hit-testing
+/// included — see `CalcApp::handle`'s own ribbon click arm) rather than
+/// through `quadraui::Interactive`. Two are closed as of quadraui
+/// 0.21.0:
 ///
-/// 1. **Hover/focus visuals silently stop working.** A top-level
-///    `Action`'s hover/focus ring falls back to `Toolbar::hovered_index`/
-///    `focused_index` directly (`native_surface_paint::paint`'s own
-///    `Action` arm, shared by every GUI backend and, via
-///    `interaction_ids`, by the TUI cell painter too) whenever a host
-///    sets those plain fields by hand instead of driving
-///    `quadraui::Interactive`'s own `InteractionState` — exactly what
-///    `CalcApp::render`/`handle` already do for issues #97/#98. A
-///    `Group` *child*'s hover/press tint only ever reads the painter's
-///    `hovered_id`/`pressed_id` *parameters* (`paint_group`'s own
-///    `hovered_id == child.action_id.as_ref()` check) — values
-///    `interaction_ids` resolves solely from `InteractionState`, with no
-///    plain-field fallback at all — and gets no focus ring whatsoever,
-///    at any field. Nesting every button in a `Group` would make
-///    `self.ribbon_hover`/`self.ribbon_focus` (CalcApp's own,
-///    `Interactive`-free hover/keyboard-cursor tracking) paint nothing.
-/// 2. **The caption itself is TUI-only.** `ToolbarButton::Group::caption`'s
-///    own field doc says so, and `Toolbar::measure`'s `Units::Cells` arm
-///    (which reserves the extra row) is explicitly gated the same way —
-///    confirmed by reading `measure`'s own doc comment inline. A GTK/
-///    macOS/Windows ribbon would get the group's bracket/divider chrome
-///    with no "Font"/"Clipboard" text under it at all.
-/// 3. **Big/small button sizing doesn't actually size.**
-///    `ButtonSize::Large`'s own doc: a `Large` *child* of a `Group`
-///    "keeps its stack-sized slot but always paints that same
-///    single-row fitted fallback" on every pixel backend — the
-///    icon-over-label stack Excel's own "big button" look needs only
-///    renders for a top-level `Action`, not a grouped one.
+/// - **The caption now paints on every backend.**
+///   `ToolbarButton::Group::caption` paints on GTK/macOS/Windows
+///   (`native_surface_paint::paint_group`) as well as the TUI cell grid
+///   (`cell_paint::draw_group_horizontal`) — both reserve the extra row/
+///   strip the caption needs, same as `Toolbar::measure` now does for
+///   either unit.
+/// - **`ButtonSize::Large` stacks icon over label inside a `Group`, on
+///   the TUI cell grid.** `cell_paint::draw_group_horizontal`'s own doc
+///   and tests (`large_action_inside_a_group_stacks_icon_over_label_on_a_two_row_bar`)
+///   confirm a `Large` child stacks onto two rows exactly like a
+///   top-level `Large` action does, falling back to the same
+///   single-row fit when the group's slot has no second row to stack
+///   into (too narrow a ribbon band, or every spare row already spent
+///   on this group's own caption).
 ///
-/// Until quadraui closes these (follow-ups to #3253, filed from this
-/// issue), a boxed/captioned ribbon group would trade a working,
-/// accessible toolbar for a prettier but silently-non-interactive one —
-/// not a trade this module makes. `nerd_font_glyphs` picks [`icon_for`]'s
-/// glyph half when `true` and omits the icon entirely otherwise — not
-/// its ASCII fallback, which exists for a caller painting icon and label
-/// side by side (see [`icon_for`]'s own doc) and would otherwise sit
-/// right next to an identical-looking `label` with nothing to
-/// distinguish the two. Resolved here rather than deferred to a
-/// [`quadraui::ToolbarIcons`] table since `CalcApp::render` has no
-/// `Backend` of its own to read `nerd_fonts_enabled()` from (unlike
-/// `CalcApp::refresh`, which already threads this same flag onto
-/// `backend.set_nerd_fonts` every frame).
+/// **One gap is still open, on GTK/macOS/Windows only:** neither
+/// backend's pixel painter (`button::native_surface_paint::paint`, the
+/// function a `Group` child with a `spec` delegates to, and the one a
+/// top-level `Large` action would delegate to too) ever reads
+/// `ButtonSpec::size` at all — every button, `Large` or not, top-level
+/// or grouped, paints the identical single-row `[icon label]` layout on
+/// those three backends today. `ButtonSize`'s own doc undersells this
+/// ("today" reads as TUI-only even for a plain, ungrouped action); this
+/// module still sets `size: Large` regardless; a GTK/macOS/Windows
+/// ribbon gets the exact same look it always has, a real two-row stack
+/// only on TUI, and no regression either way once the pixel backends
+/// catch up.
+///
+/// **Keyboard focus and mouse hover for a `Group` child have no plain-field
+/// equivalent of `Toolbar::focused_index`/`hovered_index` at all** —
+/// both painters' own doc on the point: "a `Group` child is never a
+/// keyboard focus target today", and the `hovered_id` parameter they do
+/// read per child only ever carries a real id coming from
+/// `quadraui::Interactive`'s own ambient `PaintEnv::hovered_sub`, which
+/// `CalcApp` never populates (it drives the ribbon directly — see
+/// `CalcApp::handle`'s own ribbon arms). This is not the regression it
+/// looks like: every backend already reads `ToolbarButton::Action::is_active`
+/// identically for a top-level action and a `Group` child alike
+/// (`theme.selected_bg`, the same fill a toggled-on button already
+/// uses) — [`with_highlighted_action`] is `CalcApp::render`'s own
+/// id-addressed replacement for both plain fields, built on that one
+/// shared field instead.
+///
+/// `nerd_font_glyphs` picks [`icon_for`]'s glyph half when `true` and
+/// omits the icon entirely otherwise — not its ASCII fallback, which
+/// exists for a caller painting icon and label side by side (see
+/// [`icon_for`]'s own doc) and would otherwise sit right next to an
+/// identical-looking `label` with nothing to distinguish the two.
+/// Resolved here rather than deferred to a [`quadraui::ToolbarIcons`]
+/// table since `CalcApp::render` has no `Backend` of its own to read
+/// `nerd_fonts_enabled()` from (unlike `CalcApp::refresh`, which
+/// already threads this same flag onto `backend.set_nerd_fonts` every
+/// frame).
 pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
-    let mut buttons = Vec::new();
-    for (i, group) in tab.groups.iter().enumerate() {
-        if i > 0 {
-            buttons.push(ToolbarButton::Separator);
-        }
-        buttons.extend(
-            group
-                .items
-                .iter()
-                .map(|entry| action_button(entry, nerd_font_glyphs)),
-        );
-    }
+    let buttons = tab
+        .groups
+        .iter()
+        .map(|group| group_button(tab.tab, group, nerd_font_glyphs))
+        .collect();
     Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(buttons)
 }
 
-/// Keyboard-focusable slots in `bar` — every enabled [`ToolbarButton::Action`]
-/// index into [`Toolbar::buttons`], in bar order. `CalcApp`'s own
-/// Tab/arrow-key ribbon navigation (issue #98) walks this list rather
-/// than `Toolbar`'s own (private) `enabled_item_indices`, since `CalcApp`
-/// drives the bar's `focused_index` by hand rather than through
-/// `quadraui::Interactive`.
-pub fn focus_stops(bar: &Toolbar) -> Vec<usize> {
+/// One [`ToolbarButton::Group`] for `group` — the per-group half of
+/// [`toolbar`], split out so it stays a single expression per tab
+/// above. `id` namespaces by both `tab` and the group's own name, since
+/// two different tabs can otherwise share a group name (e.g. a future
+/// "Styles" group on more than one tab) and `WidgetId`s are interned
+/// globally, not per-`Toolbar`.
+fn group_button(
+    tab: &'static str,
+    group: &RibbonGroupView,
+    nerd_font_glyphs: bool,
+) -> ToolbarButton {
+    ToolbarButton::Group {
+        id: WidgetId::new(format!("quadracalc-ribbon-group:{tab}:{}", group.group)),
+        items: group
+            .items
+            .iter()
+            .map(|entry| action_button(entry, nerd_font_glyphs))
+            .collect(),
+        exclusive: false,
+        label: None,
+        caption: Some(group.group.to_string()),
+    }
+}
+
+/// Keyboard-focusable slots in `bar`, in bar order — the `id` of every
+/// enabled [`ToolbarButton::Action`], whether it sits at the top level
+/// or (as [`toolbar`] always builds it today) nested inside one of its
+/// [`ToolbarButton::Group`]s. `CalcApp`'s own Tab/arrow-key ribbon
+/// navigation (issue #98) walks this list rather than `Toolbar`'s own
+/// (private) `enabled_item_indices`, since a `Group` child has no
+/// `Toolbar::focused_index` slot of its own to land on (see [`toolbar`]'s
+/// own doc) — `CalcApp` tracks the focused button by `WidgetId` instead
+/// and paints it through [`with_highlighted_action`].
+pub fn focus_stops(bar: &Toolbar) -> Vec<WidgetId> {
+    fn enabled_id(button: &ToolbarButton) -> Option<WidgetId> {
+        match button {
+            ToolbarButton::Action {
+                id, enabled: true, ..
+            } => Some(*id),
+            _ => None,
+        }
+    }
     bar.buttons
         .iter()
-        .enumerate()
-        .filter(|(_, b)| matches!(b, ToolbarButton::Action { enabled: true, .. }))
-        .map(|(i, _)| i)
+        .flat_map(|button| match button {
+            ToolbarButton::Group { items, .. } => {
+                Box::new(items.iter().filter_map(enabled_id)) as Box<dyn Iterator<Item = _>>
+            }
+            other => Box::new(enabled_id(other).into_iter()),
+        })
         .collect()
+}
+
+/// Mark `id` as `ToolbarButton::Action::is_active` wherever it lives in
+/// `bar` — nested inside one of [`toolbar`]'s own [`ToolbarButton::Group`]s,
+/// where every ribbon button lives today, or a bare top-level `Action`,
+/// so this still works if that ever changes back — clearing it on every
+/// other button. `CalcApp::render`'s own replacement for
+/// `Toolbar::focused_index`/`hovered_index`, neither of which can ever
+/// name a `Group` child (see [`toolbar`]'s own doc for why), built on a
+/// field both painters already read identically for a top-level action
+/// and a `Group` child alike. `id: None` just clears every button — the
+/// state once nothing is focused or hovered.
+pub fn with_highlighted_action(mut bar: Toolbar, id: Option<WidgetId>) -> Toolbar {
+    fn highlight(button: &mut ToolbarButton, id: Option<WidgetId>) {
+        if let ToolbarButton::Action {
+            id: button_id,
+            is_active,
+            ..
+        } = button
+        {
+            *is_active = Some(*button_id) == id;
+        }
+    }
+    for button in &mut bar.buttons {
+        highlight(button, id);
+        if let ToolbarButton::Group { items, .. } = button {
+            for item in items {
+                highlight(item, id);
+            }
+        }
+    }
+    bar
 }
 
 /// One [`ToolbarButton::Action`] for `entry` — the per-button half of
 /// [`toolbar`], split out so it stays a single expression per group
-/// above.
+/// above. Always carries a [`ButtonSpec`] set to [`ButtonSize::Large`]
+/// (see [`toolbar`]'s own doc for which backends actually stack on it
+/// today) and [`ButtonVariant::Ghost`] (no fill at rest — the same flat
+/// look the plain `spec: None` pill this replaced already had; only a
+/// hover/press tints it), so this module's own ribbon buttons never
+/// pick up a solid, accent-filled look `ButtonSpec::new`'s own
+/// `ButtonVariant::Primary` default would otherwise give every one of
+/// them on a pixel backend.
 fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
     // No icon at all when nerd fonts are off, rather than `icon_for`'s
     // ASCII fallback: that fallback exists for a caller painting icon
@@ -319,7 +405,12 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
         enabled: entry.enabled,
         is_active: false,
         tooltip: entry.disabled_reason.clone().unwrap_or_default(),
-        spec: None,
+        spec: Some({
+            let mut spec = ButtonSpec::new(entry.label);
+            spec.size = ButtonSize::Large;
+            spec.variant = ButtonVariant::Ghost;
+            spec
+        }),
     }
 }
 
@@ -517,34 +608,73 @@ mod tests {
         assert!(bar.tabs.iter().all(|t| !t.is_active));
     }
 
+    /// Finds the `Action` named `id` in `bar`, wherever it lives — at
+    /// the top level or (as `toolbar` always builds it today) nested
+    /// inside one of its own `Group`s.
+    fn find_action<'a>(bar: &'a Toolbar, id: &str) -> Option<&'a ToolbarButton> {
+        fn matches_id(button: &ToolbarButton, id: &str) -> bool {
+            matches!(button, ToolbarButton::Action { id: bid, .. } if bid.as_str() == id)
+        }
+        bar.buttons.iter().find_map(|b| match b {
+            _ if matches_id(b, id) => Some(b),
+            ToolbarButton::Group { items, .. } => items.iter().find(|i| matches_id(i, id)),
+            _ => None,
+        })
+    }
+
     #[test]
-    fn toolbar_has_one_action_per_entry_with_a_separator_between_groups() {
+    fn toolbar_has_one_captioned_group_per_ribbon_group_each_with_one_action_per_entry() {
         let s = session();
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let bar = toolbar(home, false);
-        // No `Label` anywhere — see `toolbar`'s own doc for why this
-        // stays a flat list of `Action`s rather than one
-        // `ToolbarButton::Group` (with a painted caption) per group.
-        assert!(
-            !bar.buttons
-                .iter()
-                .any(|b| matches!(b, ToolbarButton::Label { .. }))
-        );
-        let actions = bar
-            .buttons
-            .iter()
-            .filter(|b| matches!(b, ToolbarButton::Action { .. }))
-            .count();
-        let entries: usize = home.groups.iter().map(|g| g.items.len()).sum();
-        assert_eq!(actions, entries);
-        // A `Separator` sits between groups, not around them.
-        let separators = bar
-            .buttons
-            .iter()
-            .filter(|b| matches!(b, ToolbarButton::Separator))
-            .count();
-        assert_eq!(separators, home.groups.len() - 1);
+        assert_eq!(bar.buttons.len(), home.groups.len());
+        for (button, group) in bar.buttons.iter().zip(home.groups.iter()) {
+            let ToolbarButton::Group {
+                items,
+                caption,
+                exclusive,
+                ..
+            } = button
+            else {
+                panic!("every top-level ribbon button should be a Group, got {button:?}");
+            };
+            assert_eq!(caption.as_deref(), Some(group.group));
+            assert!(!exclusive, "a ribbon group is never a radio group");
+            assert_eq!(items.len(), group.items.len());
+            assert!(
+                items
+                    .iter()
+                    .all(|i| matches!(i, ToolbarButton::Action { .. })),
+                "a ribbon group holds only Actions"
+            );
+        }
+    }
+
+    /// Every `Action` [`toolbar`] builds is sized [`ButtonSize::Large`]
+    /// via its own `spec` — the icon-over-label stack Excel's own ribbon
+    /// paints every button with.
+    #[test]
+    fn every_toolbar_action_is_sized_large() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
+        let bar = toolbar(home, false);
+        for button in &bar.buttons {
+            let ToolbarButton::Group { items, .. } = button else {
+                panic!("expected a Group, got {button:?}");
+            };
+            for item in items {
+                let ToolbarButton::Action { spec, .. } = item else {
+                    panic!("expected an Action, got {item:?}");
+                };
+                assert_eq!(
+                    spec.as_ref().map(|s| s.size),
+                    Some(ButtonSize::Large),
+                    "{item:?} should carry a Large spec"
+                );
+            }
+        }
     }
 
     #[test]
@@ -553,11 +683,9 @@ mod tests {
         let tabs = ribbon_tabs(&s);
         let insert = tabs.iter().find(|t| t.tab == "Insert").unwrap();
         let bar = toolbar(insert, false);
-        let found = bar.buttons.iter().find_map(|b| match b {
-            ToolbarButton::Action { id, enabled, .. } if id.as_str() == "insert.equation" => {
-                Some(*enabled)
-            }
-            _ => None,
+        let found = find_action(&bar, "insert.equation").map(|b| match b {
+            ToolbarButton::Action { enabled, .. } => *enabled,
+            _ => unreachable!(),
         });
         assert_eq!(found, Some(false));
     }
@@ -573,11 +701,9 @@ mod tests {
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let find_icon = |bar: &Toolbar| -> Option<Option<String>> {
-            bar.buttons.iter().find_map(|b| match b {
-                ToolbarButton::Action { id, icon, .. } if id.as_str() == "home.bold" => {
-                    Some(icon.clone())
-                }
-                _ => None,
+            find_action(bar, "home.bold").map(|b| match b {
+                ToolbarButton::Action { icon, .. } => icon.clone(),
+                _ => unreachable!(),
             })
         };
         assert_eq!(
@@ -593,9 +719,9 @@ mod tests {
         );
     }
 
-    /// [`focus_stops`] lists every enabled `Action` and skips `Label`s,
-    /// `Separator`s and disabled actions — the exact slots issue #98's
-    /// own Left/Right/Tab ribbon navigation in `CalcApp` lands on.
+    /// [`focus_stops`] lists every enabled `Action`'s id and skips
+    /// disabled ones — the exact slots issue #98's own Left/Right/Tab
+    /// ribbon navigation in `CalcApp` lands on.
     #[test]
     fn focus_stops_lists_only_enabled_actions() {
         let s = session();
@@ -604,15 +730,60 @@ mod tests {
         let bar = toolbar(insert, false);
         let stops = focus_stops(&bar);
         assert!(!stops.is_empty());
-        for idx in &stops {
+        for id in &stops {
             assert!(matches!(
-                bar.buttons[*idx],
-                ToolbarButton::Action { enabled: true, .. }
+                find_action(&bar, id.as_str()),
+                Some(ToolbarButton::Action { enabled: true, .. })
             ));
         }
-        let disabled_equation = bar.buttons.iter().position(|b| {
-            matches!(b, ToolbarButton::Action { id, enabled, .. } if id.as_str() == "insert.equation" && !enabled)
-        }).expect("insert.equation is disabled with no selection");
+        let disabled_equation = WidgetId::new("insert.equation");
+        assert!(matches!(
+            find_action(&bar, "insert.equation"),
+            Some(ToolbarButton::Action { enabled: false, .. })
+        ));
         assert!(!stops.contains(&disabled_equation));
+    }
+
+    /// [`with_highlighted_action`] sets `is_active` on exactly the
+    /// named button, wherever it lives — nested inside a `Group`, where
+    /// every ribbon button lives today — and clears it everywhere else,
+    /// so a stale highlight from a previous frame never lingers once
+    /// the hovered/focused button changes.
+    #[test]
+    fn with_highlighted_action_marks_exactly_the_named_button() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
+        let bar = toolbar(home, false);
+        let bold_id = WidgetId::new("home.bold");
+        let bar = with_highlighted_action(bar, Some(bold_id));
+        for button in &bar.buttons {
+            let ToolbarButton::Group { items, .. } = button else {
+                panic!("expected a Group, got {button:?}");
+            };
+            for item in items {
+                let ToolbarButton::Action { id, is_active, .. } = item else {
+                    panic!("expected an Action, got {item:?}");
+                };
+                assert_eq!(
+                    *is_active,
+                    *id == bold_id,
+                    "only home.bold should be marked active"
+                );
+            }
+        }
+
+        // `None` clears every button, including one a previous call
+        // marked active.
+        let bar = with_highlighted_action(bar, None);
+        assert!(bar.buttons.iter().all(|b| {
+            let ToolbarButton::Group { items, .. } = b else {
+                return false;
+            };
+            items.iter().all(|i| match i {
+                ToolbarButton::Action { is_active, .. } => !is_active,
+                _ => false,
+            })
+        }));
     }
 }

@@ -1,4 +1,8 @@
  File  Home  Insert  Formulas  Data  View                                                           
+ File │ Home │ Insert │ Formulas │ Data │ View │                                                    
+[       ][               ][     ][      ][                ][      ][           ][                  ]
+[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
+                                                                                                    
  A1        fx [Item                                                                                ]
           A    │     D     │    E    │       F        │G │     H      │    I     │   J   │   K   │L│
    10 Month    │  Revenue  │ Growth  │  Over target?  │  │At a glance │          │       │       │ │
@@ -22,9 +26,5 @@
    28          │           │         │                │  │            │          │       │       │ │
    29          │           │         │                │  │            │          │       │       │ │
    30          │           │         │                │  │            │          │       │       │ │
-   31          │           │         │                │  │            │          │       │       │ │
-   32          │           │         │                │  │            │          │       │       │ │
-   33          │           │         │                │  │            │          │       │       │ │
-   34          │           │         │                │  │            │          │       │       │ │
  Sheet1 │                                                                                           
  READY  A1  Item            F2 edit · Ctrl+F find · : commands · Alt+H menu · Ctrl+Q quit  Count: 1 

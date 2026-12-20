@@ -320,6 +320,16 @@ fn win_disabled_ribbon_button_refuses_to_run() {
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }
 
+/// Same `W`/`H` fixture every other ribbon scenario above uses: Home's
+/// own Clipboard group (the default active tab) sits well within the
+/// first screenful, with no need for the wider fixture the Insert-tab
+/// scenarios above need to reach past its own earlier groups.
+#[test]
+fn win_ribbon_group_paints_a_boxed_caption() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_group_paints_a_boxed_caption(&mut driver);
+}
+
 /// Points this app's own MRU persistence at a scratch directory for the
 /// span of this test, rather than the real
 /// `~/.config/quadracalc/recent.json` every other process on this

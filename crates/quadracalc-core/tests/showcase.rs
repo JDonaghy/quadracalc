@@ -17,12 +17,17 @@ use quadraui::{Key, Modifiers, NamedKey, Point, ScrollDelta, UiEvent};
 use quadracalc_core::CalcApp;
 
 const W: u16 = 100;
-// 2 taller than before the ribbon (issue #95) started docking two more
-// chrome rows under the menu bar: `the_find_count_follows_edits_made_
+// 4 taller than before the ribbon (issue #95) started docking chrome
+// rows under the menu bar: `the_find_count_follows_edits_made_
 // with_the_panel_open` needs sheet row 24 (past the sample data, so
 // guaranteed empty) to still be on screen, the same margin this fixture
-// always left below the sample's own last data row.
-const H: u16 = 32;
+// always left below the sample's own last data row. The ribbon's own
+// row budget grew from 2 to 4 (a one-row tab strip plus a three-row
+// toolbar body, up from one of each) once its groups started painting
+// boxed and captioned, with `Large`-sized stacked icon-over-label
+// buttons (see `CalcApp::RIBBON_TOOLBAR_ROWS`'s own doc) — so this
+// fixture grew by the same two rows to keep the same margin.
+const H: u16 = 34;
 
 fn sample() -> TuiDriver<CalcApp> {
     TuiDriver::new(CalcApp::with_sample().unwrap(), W, H)

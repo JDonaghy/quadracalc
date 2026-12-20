@@ -342,10 +342,14 @@ enum RibbonFocus {
     /// (Left/Right previews a tab's `Toolbar` live, the same way a
     /// mouse click already does).
     Tab(usize),
-    /// Index into the active tab's own `ribbon::toolbar(..)` output
-    /// (`Toolbar::buttons`) the toolbar's own cursor sits on — always
-    /// one of `ribbon::focus_stops`' own entries.
-    Button(usize),
+    /// Id of the button, within the active tab's own `ribbon::toolbar(..)`
+    /// output, the toolbar's own cursor sits on — always one of
+    /// `ribbon::focus_stops`' own entries. A `WidgetId`, not a
+    /// `Toolbar::buttons` index: every ribbon button lives nested inside
+    /// one of that `Toolbar`'s own `ToolbarButton::Group`s (see
+    /// `crate::ribbon::toolbar`'s own doc), which has no
+    /// `Toolbar::focused_index` slot of its own to land on.
+    Button(WidgetId),
 }
 
 /// The backstage's own resolved layout: the left nav rail, and the
@@ -1545,10 +1549,28 @@ impl CalcApp {
             })
     }
 
-    /// This frame's ribbon band height: a tab-strip row plus one toolbar
-    /// row, each `resolve_bar_height(backend.chrome_line_height())`
-    /// tall — the same "one chrome row" sizing `Self::menu_bar_rect`
-    /// already uses, doubled since the ribbon is two such rows stacked.
+    /// Rows `Self::ribbon_rects`' own toolbar rect reserves, each
+    /// `resolve_bar_height(backend.chrome_line_height())` tall — enough
+    /// for `crate::ribbon::toolbar`'s own captioned `ToolbarButton::Group`s
+    /// to actually show both of what they carry rather than silently
+    /// degrading: one row for a group's `Large`-sized children to stack
+    /// icon over label into (`quadraui`'s own
+    /// `cell_paint::draw_group_horizontal` doc: a `Large` child with no
+    /// second row falls back to a single-row fit instead), plus one
+    /// more for the group's own caption (`group_caption_row`'s doc: a
+    /// caption with no row to spare "silently doesn't paint"), plus the
+    /// first content row both already share. Three, not two, since a
+    /// single group that carries both — every one of `toolbar`'s own
+    /// groups, by construction — needs a row each for the stacked pair
+    /// and a third for the caption underneath, confirmed by quadraui's
+    /// own `group_caption_row`/`cell_item_width` tests
+    /// ("caption + Large child in one group needs 3 rows").
+    const RIBBON_TOOLBAR_ROWS: f32 = 3.0;
+
+    /// This frame's ribbon band height: one tab-strip row plus
+    /// [`Self::RIBBON_TOOLBAR_ROWS`] toolbar rows, each
+    /// `resolve_bar_height(backend.chrome_line_height())` tall — the
+    /// same "one chrome row" sizing `Self::menu_bar_rect` already uses.
     /// `0.0` while `Self::resolved_ribbon_visible` is `false`, so
     /// `Self::bands`'s own offset collapses straight back to just the
     /// menu bar's height and every content band reclaims the room the
@@ -1557,12 +1579,13 @@ impl CalcApp {
         if !self.resolved_ribbon_visible(backend) {
             return 0.0;
         }
-        resolve_bar_height(backend.chrome_line_height()) * 2.0
+        resolve_bar_height(backend.chrome_line_height()) * (1.0 + Self::RIBBON_TOOLBAR_ROWS)
     }
 
     /// `(tab-strip rect, toolbar rect)`: `Self::ribbon_bar_height`'s own
-    /// band, directly below `Self::menu_bar_rect`, split into its two
-    /// rows. `None` while the ribbon is collapsed, so `render` paints
+    /// band, directly below `Self::menu_bar_rect`, split into its
+    /// one-row tab strip and [`Self::RIBBON_TOOLBAR_ROWS`]-row toolbar
+    /// body. `None` while the ribbon is collapsed, so `render` paints
     /// nothing and `handle`'s own click routing has nothing to
     /// hit-test against — both read this instead of re-deriving the
     /// same geometry by hand, so they can't disagree about where the
@@ -1575,7 +1598,12 @@ impl CalcApp {
         let menu_h = Self::menu_bar_rect(backend).height;
         let row_h = resolve_bar_height(backend.chrome_line_height());
         let tabs = Rect::new(0.0, menu_h, vp.width, row_h);
-        let toolbar = Rect::new(0.0, menu_h + row_h, vp.width, row_h);
+        let toolbar = Rect::new(
+            0.0,
+            menu_h + row_h,
+            vp.width,
+            row_h * Self::RIBBON_TOOLBAR_ROWS,
+        );
         Some((tabs, toolbar))
     }
 
@@ -1639,8 +1667,8 @@ impl CalcApp {
         }
         match self.ribbon_focus {
             Some(RibbonFocus::Tab(idx)) => self.handle_ribbon_tab_key(idx, key, backend),
-            Some(RibbonFocus::Button(idx)) => {
-                self.handle_ribbon_button_key(idx, key, modifiers, backend)
+            Some(RibbonFocus::Button(id)) => {
+                self.handle_ribbon_button_key(id, key, modifiers, backend)
             }
             None => Reaction::Continue,
         }
@@ -1708,7 +1736,7 @@ impl CalcApp {
     /// working without needing F6 again.
     fn handle_ribbon_button_key(
         &mut self,
-        idx: usize,
+        id: WidgetId,
         key: &Key,
         modifiers: &Modifiers,
         backend: &mut dyn Backend,
@@ -1735,7 +1763,7 @@ impl CalcApp {
         if stops.is_empty() {
             return Reaction::Continue;
         }
-        let pos = stops.iter().position(|&s| s == idx).unwrap_or(0);
+        let pos = stops.iter().position(|&s| s == id).unwrap_or(0);
         match key {
             Key::Named(NamedKey::Left) => {
                 self.ribbon_focus = Some(RibbonFocus::Button(stops[pos.saturating_sub(1)]));
@@ -1759,13 +1787,13 @@ impl CalcApp {
                     *stops.last().expect("checked non-empty above"),
                 ));
             }
+            // `id` is always one of `stops` here (either this frame's
+            // own `ribbon_focus`, or a previous `ToolbarHit::Button`
+            // click — both already enabled, see `handle`'s own ribbon
+            // click arm), so it's always safe to run directly with no
+            // `bar.buttons` lookup at all.
             Key::Named(NamedKey::Enter) | Key::Char(' ') => {
-                return match bar.buttons.get(idx) {
-                    Some(ToolbarButton::Action {
-                        id, enabled: true, ..
-                    }) => self.run_command_id(id.as_str(), backend),
-                    _ => Reaction::Continue,
-                };
+                return self.run_command_id(id.as_str(), backend);
             }
             _ => return Reaction::Continue,
         }
@@ -2455,9 +2483,10 @@ impl AppLogic for CalcApp {
             // `self.ribbon_focus` (issue #98) paints as a real focus
             // ring on whichever of the two widgets below currently owns
             // the ribbon's own keyboard cursor — `TabChrome::focused_index`
-            // for the tab strip, `Toolbar::focused_index` for the active
-            // tab's own body — both already-supported plain fields, not
-            // anything this crate had to teach either widget to paint.
+            // for the tab strip (an already-supported plain field), and
+            // `ribbon::with_highlighted_action` below for the active
+            // tab's own body, which has no such plain field to set (see
+            // that function's own doc).
             let mut strip = ribbon::tab_strip(&self.view.ribbon_tabs, active.unwrap_or(""));
             if let Some(RibbonFocus::Tab(idx)) = self.ribbon_focus {
                 strip.chrome = strip.chrome.with_focused_index(Some(idx));
@@ -2470,20 +2499,29 @@ impl AppLogic for CalcApp {
                 active.and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
             {
                 let mut bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
-                if let Some(RibbonFocus::Button(idx)) = self.ribbon_focus {
-                    bar = bar.with_focused_index(Some(idx));
-                }
-                // `self.ribbon_hover` (issue #97) tracks the hovered
-                // button only as a `WidgetId` — `Toolbar::hovered_index`
-                // (quadraui#3287) wants a slot index instead, the same
-                // id-to-index resolution `handle`'s own click arm already
-                // does for this tab's flat `ToolbarButton::Action` list.
-                if let Some(hovered) = self.ribbon_hover.hovered_id() {
-                    let idx = bar.buttons.iter().position(
-                        |b| matches!(b, ToolbarButton::Action { id, .. } if id == hovered),
-                    );
-                    bar = bar.with_hovered_index(idx);
-                }
+                // Every ribbon button lives nested inside one of this
+                // `Toolbar`'s own `ToolbarButton::Group`s (see
+                // `ribbon::toolbar`'s own doc), which has no
+                // `Toolbar::focused_index`/`hovered_index` slot of its
+                // own to land on — `ribbon::with_highlighted_action` is
+                // this app's own id-addressed stand-in for both,
+                // painting through `ToolbarButton::Action::is_active`
+                // instead, which every backend already reads
+                // identically for a top-level action and a `Group`
+                // child alike. Mouse hover (`self.ribbon_hover`, issue
+                // #97) wins over keyboard focus (`self.ribbon_focus`,
+                // issue #98) when, implausibly, both are live at once —
+                // the same precedence a real pointer naturally has over
+                // a keyboard cursor left parked somewhere else.
+                let highlighted =
+                    self.ribbon_hover
+                        .hovered_id()
+                        .copied()
+                        .or(match self.ribbon_focus {
+                            Some(RibbonFocus::Button(id)) => Some(id),
+                            _ => None,
+                        });
+                bar = ribbon::with_highlighted_action(bar, highlighted);
                 layout.push(Surface::Widget {
                     rect: toolbar_rect,
                     widget: Box::new(bar),
@@ -2873,21 +2911,24 @@ impl AppLogic for CalcApp {
                         .layout_primitive(toolbar_rect, &bar)
                         .hit_test(local_x, local_y)
                     {
-                        ToolbarHit::Button(id) => bar
-                            .buttons
-                            .iter()
-                            .position(
-                                |b| matches!(b, ToolbarButton::Action { id: bid, .. } if *bid == id),
-                            )
-                            .map(|idx| (idx, id.as_str().to_string())),
+                        // `ToolbarHit::Button` only ever names a
+                        // clickable (enabled) button — never a disabled
+                        // one (see that variant's own doc) — whether it
+                        // sits at the top level or nested inside one of
+                        // this bar's own `ToolbarButton::Group`s, so
+                        // there's no need to look it back up in
+                        // `bar.buttons` by index the way a plain
+                        // `Toolbar::focused_index`/`hovered_index`
+                        // would require.
+                        ToolbarHit::Button(id) => Some(id),
                         _ => None,
                     }
                 });
-                if let Some((idx, id)) = hit {
+                if let Some(id) = hit {
                     // Same click-then-keyboard continuity as the
                     // tab-strip arm above.
-                    self.ribbon_focus = Some(RibbonFocus::Button(idx));
-                    return self.run_command_id(&id, backend);
+                    self.ribbon_focus = Some(RibbonFocus::Button(id));
+                    return self.run_command_id(id.as_str(), backend);
                 }
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -6070,22 +6111,21 @@ mod tests {
             .unwrap()
             .clone();
         let bar = ribbon::toolbar(&tab, false);
-        let bold_idx = bar
-            .buttons
-            .iter()
-            .position(
-                |btn| matches!(btn, ToolbarButton::Action { id, .. } if id.as_str() == "home.bold"),
-            )
-            .expect("home.bold is a Home ribbon button");
-        for _ in 0..bar.buttons.len() {
-            if app.ribbon_focus == Some(RibbonFocus::Button(bold_idx)) {
+        let stops = ribbon::focus_stops(&bar);
+        let bold_id = WidgetId::new("home.bold");
+        assert!(
+            stops.contains(&bold_id),
+            "home.bold is a Home ribbon button"
+        );
+        for _ in 0..stops.len() {
+            if app.ribbon_focus == Some(RibbonFocus::Button(bold_id)) {
                 break;
             }
             app.handle(key(NamedKey::Right, Modifiers::default()), &mut b);
         }
         assert_eq!(
             app.ribbon_focus,
-            Some(RibbonFocus::Button(bold_idx)),
+            Some(RibbonFocus::Button(bold_id)),
             "Right should eventually walk the ribbon's own keyboard \
              cursor onto home.bold"
         );
