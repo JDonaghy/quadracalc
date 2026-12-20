@@ -39,8 +39,8 @@ use quadraui::{
     FindReplaceEvent, FindReplaceField, Handled, Interactive, Key, KeyEvent, ListViewHit,
     Modifiers, MouseButton, NamedKey, Point, PointerKind, PointerShape, Reaction, Rect,
     RoutedEvent, ScreenLayout, SidebarPanelHit, StatusBar, StatusBarSegment, StyledText, Surface,
-    TabBar, TabBarHit, TextField, Toolbar, ToolbarButton, ToolbarHit, ToolbarHoverTracker, UiEvent,
-    WidgetId, resolve_bar_height,
+    TabBar, TabBarHit, TextField, Toolbar, ToolbarButton, ToolbarHit, ToolbarHoverTracker,
+    ToolbarItemKind, ToolbarLayout, UiEvent, WidgetId, resolve_bar_height,
 };
 use serde_json::{Value, json};
 
@@ -1549,7 +1549,10 @@ impl CalcApp {
             })
     }
 
-    /// Rows `Self::ribbon_rects`' own toolbar rect reserves, each
+    /// Rows `Self::ribbon_rects`' own toolbar rect reserves when the
+    /// active tab's `Toolbar` actually boxes its groups — confirmed
+    /// through [`Self::ribbon_tab_boxes_groups`] rather than assumed,
+    /// see [`Self::ribbon_toolbar_rows`] — each
     /// `resolve_bar_height(backend.chrome_line_height())` tall — enough
     /// for `crate::ribbon::toolbar`'s own captioned `ToolbarButton::Group`s
     /// to actually show both of what they carry rather than silently
@@ -1567,8 +1570,94 @@ impl CalcApp {
     /// ("caption + Large child in one group needs 3 rows").
     const RIBBON_TOOLBAR_ROWS: f32 = 3.0;
 
+    /// [`Self::RIBBON_TOOLBAR_ROWS`]'s own counterpart once the active
+    /// tab's `Toolbar` is too wide for even quadraui's `IconOnly` tier
+    /// and flattens to `Flat` (see `Self::ribbon_tab_boxes_groups`'s own
+    /// doc): no caption row (a flattened `Group` has no box left to
+    /// caption), just the two rows a top-level `Large` action still
+    /// stacks icon over label into. Two, not three — reclaiming the
+    /// row `Full`/`IconOnly` would have spent on the caption that
+    /// `Flat` never paints, rather than reserving it anyway and leaving
+    /// it blank.
+    const RIBBON_TOOLBAR_ROWS_FLAT: f32 = 2.0;
+
+    /// Whether `tab`'s own [`ribbon::toolbar`] would paint its groups
+    /// boxed — captioned, with a `Large` child's icon stacked over its
+    /// label — at `width` cells, or collapse every group flat (no
+    /// caption, no border, each child spliced in as a plain top-level
+    /// item) the way quadraui's own `cell_layout::choose_group_tier`
+    /// decides for a bar too wide to box at either its `Full` or
+    /// `IconOnly` tier.
+    ///
+    /// That tier decision is private to quadraui (`cell_layout` module,
+    /// not re-exported) and purely a function of `width` — not of how
+    /// many rows the toolbar is offered — so this resolves it
+    /// indirectly instead of reimplementing it: probe
+    /// [`DrawsPrimitives::layout_primitive`] at a throwaway one-row
+    /// height and read back whether any
+    /// [`quadraui::ToolbarItemKind::Group`] survived in the result.
+    /// `Full`/`IconOnly` keep every [`ToolbarButton::Group`] as one
+    /// `Group`-kind item with its children nested under
+    /// `group_children`; `Flat` has spliced every child onto
+    /// `visible_items` directly, so no `Group` kind appears at all. The
+    /// probe's own one-row height can't itself change which tier this
+    /// reports (`choose_group_tier` never reads it), so this agrees
+    /// with whatever height `Self::ribbon_rects` ultimately offers the
+    /// real toolbar.
+    fn ribbon_tab_boxes_groups(
+        tab: &ribbon::RibbonTabView,
+        nerd_font_glyphs: bool,
+        backend: &dyn Backend,
+        width: f32,
+    ) -> bool {
+        let bar = ribbon::toolbar(tab, nerd_font_glyphs);
+        let probe = Rect::new(0.0, 0.0, width, 1.0);
+        let layout: ToolbarLayout = backend.layout_primitive(probe, &bar).layout;
+        layout
+            .visible_items
+            .iter()
+            .any(|item| item.kind == ToolbarItemKind::Group)
+    }
+
+    /// This frame's row budget for `Self::ribbon_rects`' toolbar rect —
+    /// [`Self::RIBBON_TOOLBAR_ROWS`] when the active tab's own
+    /// `Toolbar` boxes its groups at this frame's width
+    /// (`Self::ribbon_tab_boxes_groups`), [`Self::RIBBON_TOOLBAR_ROWS_FLAT`]
+    /// once it's too wide even for `IconOnly` and flattens. Always the
+    /// boxed figure on a pixel backend: quadraui's group-degrade tiers
+    /// are a TUI cell-grid concept (`cell_layout`, `#[cfg(feature =
+    /// "tui")]`) that a pixel surface's own toolbar layout never
+    /// applies — every `Group` there always boxes, so probing would
+    /// just waste a `layout_primitive` call to confirm what's already
+    /// true. Falls back to the same boxed figure if the active tab
+    /// can't be resolved at all (`self.view.ribbon_tabs` empty before
+    /// the first `refresh`), so a missing tab never shrinks the row
+    /// budget out from under a toolbar that hasn't been measured yet.
+    fn ribbon_toolbar_rows(&self, backend: &dyn Backend) -> f32 {
+        if !Self::is_tui_shaped(backend) {
+            return Self::RIBBON_TOOLBAR_ROWS;
+        }
+        let boxes_groups = self
+            .resolved_ribbon_active_tab()
+            .and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
+            .map(|tab| {
+                Self::ribbon_tab_boxes_groups(
+                    tab,
+                    self.nerd_font_glyphs,
+                    backend,
+                    backend.viewport().width,
+                )
+            })
+            .unwrap_or(true);
+        if boxes_groups {
+            Self::RIBBON_TOOLBAR_ROWS
+        } else {
+            Self::RIBBON_TOOLBAR_ROWS_FLAT
+        }
+    }
+
     /// This frame's ribbon band height: one tab-strip row plus
-    /// [`Self::RIBBON_TOOLBAR_ROWS`] toolbar rows, each
+    /// [`Self::ribbon_toolbar_rows`] toolbar rows, each
     /// `resolve_bar_height(backend.chrome_line_height())` tall — the
     /// same "one chrome row" sizing `Self::menu_bar_rect` already uses.
     /// `0.0` while `Self::resolved_ribbon_visible` is `false`, so
@@ -1579,12 +1668,12 @@ impl CalcApp {
         if !self.resolved_ribbon_visible(backend) {
             return 0.0;
         }
-        resolve_bar_height(backend.chrome_line_height()) * (1.0 + Self::RIBBON_TOOLBAR_ROWS)
+        resolve_bar_height(backend.chrome_line_height()) * (1.0 + self.ribbon_toolbar_rows(backend))
     }
 
     /// `(tab-strip rect, toolbar rect)`: `Self::ribbon_bar_height`'s own
     /// band, directly below `Self::menu_bar_rect`, split into its
-    /// one-row tab strip and [`Self::RIBBON_TOOLBAR_ROWS`]-row toolbar
+    /// one-row tab strip and [`Self::ribbon_toolbar_rows`]-row toolbar
     /// body. `None` while the ribbon is collapsed, so `render` paints
     /// nothing and `handle`'s own click routing has nothing to
     /// hit-test against — both read this instead of re-deriving the
@@ -1602,7 +1691,7 @@ impl CalcApp {
             0.0,
             menu_h + row_h,
             vp.width,
-            row_h * Self::RIBBON_TOOLBAR_ROWS,
+            row_h * self.ribbon_toolbar_rows(backend),
         );
         Some((tabs, toolbar))
     }

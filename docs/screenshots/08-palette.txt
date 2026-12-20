@@ -2,17 +2,16 @@
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
 [       ][               ][     ][      ][                ][      ][           ][                  ]
 [ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
-                                                                                                    
  A1        fx [Item                                                                                ]
           A    │    B     │   C   │     D     │    E    │       F        │G │     H      │    I    │
-    1 Item     ╭─ Commands  4/306 ───────────────────────────────────────────────[L]╮    │         │
-    2 Hosting  │> freeze                                                            │    │         │
-    3 Domains  ├────────────────────────────────────────────────────────────────────┤    │         │
-    4 Total    │▶ Freeze Panes                                        View › Window │    │         │
-    5          │  Freeze Top Row                                      View › Window │    │         │
-    6 Tier     │  Freeze First Column                                 View › Window │    │         │
-    7 Standard │  Unfreeze Panes                                      View › Window │    │         │
-    8 Premium  │                                                                    │    │         │
+    1 Item     │Cost      │       │Tier       │Discount │Discounted Total│  │            │         │
+    2 Hosting  ╭─ Commands  4/306 ───────────────────────────────────────────────[L]╮    │         │
+    3 Domains  │> freeze                                                            │    │         │
+    4 Total    ├────────────────────────────────────────────────────────────────────┤    │         │
+    5          │▶ Freeze Panes                                        View › Window │    │         │
+    6 Tier     │  Freeze Top Row                                      View › Window │    │         │
+    7 Standard │  Freeze First Column                                 View › Window │    │         │
+    8 Premium  │  Unfreeze Panes                                      View › Window │    │         │
     9          │                                                                    │    │         │
    10 Month    │                                                                    │nce │         │
    11 Jan      │                                                                    │th  │Dec      │
@@ -21,10 +20,11 @@
    14 Apr      │                                                                    │    │$5,000.00│
    15 May      │                                                                    │    │  192.50%│
    16 Jun      │                                                                    │    │         │
-   17 Jul      ╰────────────────────────────────────────────────────────────────────╯    │         │
-   18 Aug      │       223│ $25.50│  $5,686.50│   13.20%│yes             │  │            │         │
+   17 Jul      │                                                                    │    │         │
+   18 Aug      ╰────────────────────────────────────────────────────────────────────╯    │         │
    19 Sep      │       241│ $26.00│  $6,266.00│   10.19%│yes             │  │            │         │
    20 Oct      │       236│ $26.00│  $6,136.00│   -2.07%│yes             │  │            │         │
    21 Nov      │       268│ $26.50│  $7,102.00│   15.74%│yes             │  │            │         │
+    22         │          │       │           │         │                │  │            │         │
  Sheet1 │                                                                                           
  READY  A1  Item            F2 edit · Ctrl+F find · : commands · Alt+H menu · Ctrl+Q quit  Count: 1 

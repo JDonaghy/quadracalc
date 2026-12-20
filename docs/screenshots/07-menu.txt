@@ -2,18 +2,17 @@
  File ┌───────────────────────┐s │ Data │ View │                                                    
 [     │ Undo           Ctrl+Z │ ][      ][                ][      ][           ][                  ]
 [ Past│ Redo  nothing to redo │ ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
-      │───────────────────────│                                                                     
- A1   │ Clipboard            ▶│                                                                    ]
-      │ Font                 ▶│   │     D     │    E    │       F        │G │     H      │    I    │
-    1 │ Alignment            ▶│┌───────────────────────────┐counted Total│  │            │         │
-    2 │ Number               ▶││ Number Format             │    $1,028.08│  │            │         │
-    3 │ Styles               ▶││ Accounting Number Format  │             │  │            │         │
-    4 │ Cells                ▶││ Percent Style             │             │  │            │         │
-    5 │ Editing              ▶││ Comma Style               │             │  │            │         │
-    6 │ Add-ins              ▶││ Increase Decimal          │             │  │            │         │
-    7 └───────────────────────┘│ Decrease Decimal          │             │  │            │         │
-    8 Premium  │    15.00%│    └───────────────────────────┘             │  │            │         │
-    9          │          │       │           │         │                │  │            │         │
+ A1   │───────────────────────│                                                                    ]
+      │ Clipboard            ▶│   │     D     │    E    │       F        │G │     H      │    I    │
+    1 │ Font                 ▶│   │Tier       │Discount │Discounted Total│  │            │         │
+    2 │ Alignment            ▶│┌───────────────────────────┐    $1,028.08│  │            │         │
+    3 │ Number               ▶││ Number Format             │             │  │            │         │
+    4 │ Styles               ▶││ Accounting Number Format  │             │  │            │         │
+    5 │ Cells                ▶││ Percent Style             │             │  │            │         │
+    6 │ Editing              ▶││ Comma Style               │             │  │            │         │
+    7 │ Add-ins              ▶││ Increase Decimal          │             │  │            │         │
+    8 └───────────────────────┘│ Decrease Decimal          │             │  │            │         │
+    9          │          │    └───────────────────────────┘             │  │            │         │
    10 Month    │  Units   │ Price │  Revenue  │ Growth  │  Over target?  │  │At a glance │         │
    11 Jan      │       120│ $24.00│  $2,880.00│         │no              │  │Best month  │Dec      │
    12 Feb      │       135│ $24.00│  $3,240.00│   12.50%│no              │  │Peak revenue│$8,424.00│
@@ -26,5 +25,6 @@
    19 Sep      │       241│ $26.00│  $6,266.00│   10.19%│yes             │  │            │         │
    20 Oct      │       236│ $26.00│  $6,136.00│   -2.07%│yes             │  │            │         │
    21 Nov      │       268│ $26.50│  $7,102.00│   15.74%│yes             │  │            │         │
+   22 Dec      │       312│ $27.00│  $8,424.00│   18.61%│yes             │  │            │         │
  Sheet1 │                                                                                           
  READY  A1  Item            F2 edit · Ctrl+F find · : commands · Alt+H menu · Ctrl+Q quit  Count: 1 

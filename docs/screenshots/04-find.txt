@@ -2,7 +2,6 @@
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
 [       ][               ][     ][      ][                ][      ][           ][                  ]
 [ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
-                                                                                                    
  F18       fx [=IF(D18>=$I$14,"yes","no")                                                          ]
           A    │    B     │   C   │     D     │  ┌────────────────────────────────────────────────┐│
     1 Item     │Cost      │       │Tier       │Di│▶ yes                    Aa ab .* 3 of 7 ↑ ↓ ≡ ×││
@@ -26,5 +25,6 @@
    19 Sep      │       241│ $26.00│  $6,266.00│   10.19%│yes             │  │            │         │
    20 Oct      │       236│ $26.00│  $6,136.00│   -2.07%│yes             │  │            │         │
    21 Nov      │       268│ $26.50│  $7,102.00│   15.74%│yes             │  │            │         │
+   22 Dec      │       312│ $27.00│  $8,424.00│   18.61%│yes             │  │            │         │
  Sheet1 │                                                                                           
  FIND  F18  =IF(D18>=$I$14,"yes","no")  →  yes                                             Count: 1 
