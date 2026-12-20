@@ -172,3 +172,41 @@ fn a_ribbon_button_stacks_its_icon_row_above_its_label_row() {
         "the caption row shouldn't share Paste's own stacked-slot fill"
     );
 }
+
+/// Issue #125: at a realistic terminal width, Home's own `Toolbar` is
+/// still far too wide for quadraui's `Full`/`IconOnly` tier (94 catalog
+/// placements, `choose_group_tier` measuring the whole bar at once —
+/// see that fn's own doc) and flattens to `Flat` — no caption, no
+/// border, each child spliced onto the bar directly. A flattened
+/// `Large` action still stacks icon over label onto two rows, but there
+/// is no caption row left to reserve a third for, so
+/// `CalcApp::ribbon_toolbar_rows` should shrink the budget from
+/// `RIBBON_TOOLBAR_ROWS` to `RIBBON_TOOLBAR_ROWS_FLAT` (both private to
+/// `app.rs`, named here only to point at the concept) rather than
+/// reserve a third row no `Flat`-tier content ever paints into.
+///
+/// Checked the same way `collapsing_the_ribbon_gives_its_rows_back_to_the_grid`
+/// checks a row budget: by what's visible, not by a private constant —
+/// the row directly below Paste's own (stacked) label is the formula
+/// bar's "fx" marker, not a blank ribbon row.
+#[test]
+fn a_flat_tier_ribbon_toolbar_does_not_waste_a_caption_row() {
+    let driver = driver();
+    let label_bounds = driver
+        .find_bounds("Paste")
+        .expect("Home's Clipboard group should show Paste");
+    let label_row = label_bounds.y.round() as u16;
+    let next_row = label_row + 1;
+    assert!(
+        driver
+            .screen()
+            .lines()
+            .nth(next_row as usize)
+            .unwrap_or_default()
+            .contains("fx"),
+        "the row right after Paste's own (stacked) label should already be \
+         the formula bar, not a blank row the ribbon reserved for a caption \
+         this Flat-tier toolbar never paints: {}",
+        driver.screen()
+    );
+}

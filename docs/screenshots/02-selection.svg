@@ -37,33 +37,48 @@
 <text x="0" y="68" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc">[ Paste ]</text>
 <text x="81" y="68" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#787a87">[ Paste Special ]</text>
 <text x="234" y="68" textLength="666" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc">[ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]</text>
-<rect x="0" y="72" width="900" height="18" fill="#282c38"/>
-<rect x="0" y="90" width="90" height="18" fill="#1f4e79"/>
-<rect x="90" y="90" width="36" height="18" fill="#18283c"/>
-<rect x="126" y="90" width="774" height="18" fill="#303440"/>
-<text x="0" y="104" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#ffffff" font-weight="bold"> D11:D22  </text>
-<text x="90" y="104" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a0bedc"> fx </text>
-<text x="126" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#787a87">[</text>
-<text x="135" y="104" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc">=B22*C22                                                                            </text>
-<text x="891" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#787a87">]</text>
+<rect x="0" y="72" width="90" height="18" fill="#1f4e79"/>
+<rect x="90" y="72" width="36" height="18" fill="#18283c"/>
+<rect x="126" y="72" width="774" height="18" fill="#303440"/>
+<text x="0" y="86" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#ffffff" font-weight="bold"> D11:D22  </text>
+<text x="90" y="86" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a0bedc"> fx </text>
+<text x="126" y="86" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#787a87">[</text>
+<text x="135" y="86" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc">=B22*C22                                                                            </text>
+<text x="891" y="86" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#787a87">]</text>
+<rect x="0" y="90" width="900" height="18" fill="#14161e"/>
+<text x="90" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">A</text>
+<text x="135" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="180" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">B</text>
+<text x="234" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="270" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">C</text>
+<text x="306" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="360" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">D</text>
+<text x="414" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="459" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">E</text>
+<text x="504" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="576" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">F</text>
+<text x="657" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="666" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">G</text>
+<text x="684" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="738" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">H</text>
+<text x="801" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
+<text x="846" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">I</text>
+<text x="891" y="104" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
 <rect x="0" y="108" width="900" height="18" fill="#14161e"/>
-<text x="90" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">A</text>
+<text x="0" y="122" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc">    1 </text>
+<text x="54" y="122" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">Item</text>
 <text x="135" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="180" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">B</text>
+<text x="144" y="122" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">Cost</text>
 <text x="234" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="270" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">C</text>
 <text x="306" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="360" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">D</text>
+<text x="315" y="122" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">Tier</text>
 <text x="414" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="459" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">E</text>
+<text x="423" y="122" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">Discount</text>
 <text x="504" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="576" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">F</text>
+<text x="513" y="122" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">Discounted Total</text>
 <text x="657" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="666" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">G</text>
 <text x="684" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="738" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">H</text>
 <text x="801" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
-<text x="846" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dcdcdc" font-weight="bold">I</text>
 <text x="891" y="122" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3c3e48">│</text>
 <rect x="0" y="126" width="54" height="18" fill="#14161e"/>
 <rect x="54" y="126" width="846" height="18" fill="#1c1e26"/>

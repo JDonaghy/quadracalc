@@ -2,7 +2,6 @@
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
 [       ][               ][     ][      ][                ][      ][           ][                  ]
 [ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
-                                                                                                    
  A1        fx [Item                                                                                ]
           A    │    B     │   C   │     D     │    E    │       F        │G │     H      │    I    │
     1 Item     │Cost      │       │Tier       │Discount │Discounted Total│  │            │         │
@@ -26,5 +25,6 @@
    19 Sep      │       241│ $26.00│  $6,266.00│   10.19%│yes             │  │            │         │
    20 Oct      │       236│ $26.00│  $6,136.00│   -2.07%│yes             │  │            │         │
    21 Nov      │       268│ $26.50│  $7,102.00│   15.74%│yes             │  │            │         │
+    22         │          │       │           │         │                │  │            │         │
  Sheet1 │                                                                                           
  READY  A1  Item            F2 edit · Ctrl+F find · : commands · Alt+H menu · Ctrl+Q quit  Count: 1 
