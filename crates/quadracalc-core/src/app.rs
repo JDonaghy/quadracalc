@@ -44,6 +44,7 @@ use quadraui::{
 };
 use serde_json::{Value, json};
 
+use crate::action::Action;
 use crate::address::Address;
 use crate::agent;
 use crate::cell_style;
@@ -3145,19 +3146,6 @@ impl AppLogic for CalcApp {
         if matches!(event, UiEvent::WindowClose) {
             return self.request_quit(backend);
         }
-        // Ctrl+F / Ctrl+H (Cmd on macOS) open find / find-and-replace
-        // over the sheet — or, already open, take the keyboard back.
-        // Outside an active edit, like every other shortcut here.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-            && !modifiers.shift
-            && matches!(key, Key::Char('f' | 'F' | 'h' | 'H'))
-        {
-            self.open_find(matches!(key, Key::Char('h' | 'H')), backend);
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
         if self.find.is_some()
             && self.grid.editing.is_none()
             && !self.formula_focused
@@ -3165,66 +3153,21 @@ impl AppLogic for CalcApp {
         {
             return reaction;
         }
-        // Ctrl+Shift+P (Cmd+Shift+P on macOS), or a bare `:` on a
-        // TUI-shaped backend, opens the palette — outside an active
-        // edit, so neither shortcut fights with typing a literal `:`
-        // or capital `P` into a cell.
-        if self.grid.editing.is_none()
-            && !self.formula_focused
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-        {
-            let ctrl_shift_p = (modifiers.ctrl || modifiers.cmd)
-                && modifiers.shift
-                && matches!(key, Key::Char('p') | Key::Char('P'));
-            let colon_on_tui = Self::is_tui_shaped(backend) && matches!(key, Key::Char(':'));
-            if ctrl_shift_p || colon_on_tui {
-                // Classification (`spec.info(session)`'s own preconditions)
-                // reads the engine's selection, so it must already match
-                // the UI's before `CommandPalette::open` snapshots it —
-                // see `sync_selection`'s own doc.
-                if let Err(e) = self.sync_selection() {
-                    self.error = Some(e.to_string());
-                }
-                // `AppMenu::handle_ui_event` above routes no closed-menu
-                // key but an Alt mnemonic, and no open-menu key matches
-                // this chord either,
-                // so it falls through here `Ignored` even while a
-                // dropdown is open (no mnemonic/arrow/Enter/mouse
-                // shape matches it). Without this, the menu's own
-                // `open_item` would stay `Some` underneath — and, once
-                // the palette later closes, interactive again — while
-                // the palette is modally open on top of it.
-                self.app_menu.dismiss(backend);
-                self.palette = Some(CommandPalette::open(&self.session));
-                return Reaction::Redraw;
-            }
-        }
-        // Ctrl+F1 (Cmd+F1 on macOS) toggles the ribbon — Excel's own
-        // shortcut for it, and `menu::RIBBON_VISIBLE`'s own View ›
-        // Ribbon id, so this chord and that menu item stay a single
-        // source of truth instead of a second flip of `ribbon_visible`
-        // here. Same "outside an active edit" guard as every shortcut
-        // above.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-            && matches!(key, Key::Named(NamedKey::F(1)))
-        {
-            return self.run_command_id(menu::RIBBON_VISIBLE, backend);
-        }
-        // Ctrl+F3 (Cmd+F3 on macOS) toggles the Name Manager sidebar —
-        // see `crate::sidebar`'s module doc for why that's GridCraft's
-        // own shortcut for `formulas.nameManager` rather than one this
-        // app picked on its own. Same "outside an active edit" guard as
-        // every shortcut above.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-            && matches!(key, Key::Named(NamedKey::F(3)))
-        {
-            self.sidebar.toggle();
-            self.refresh(backend);
-            return Reaction::Redraw;
+        // Every chord `Self::keymap` recognizes — find/palette/ribbon/
+        // sidebar, Escape/Delete/Backspace, Ctrl+S/O/Z/Y, sheet paging,
+        // the clipboard chords, F2's mid-edit toggle and point mode's own
+        // arrows — resolves to an `Action` here and nowhere else; see
+        // `crate::action`'s own module doc for why the two are split.
+        // Safe to check this late (after the find panel above and ahead
+        // of the clicks/ribbon-adjacent checks below): every chord it
+        // matches either guards on `self.grid.editing.is_none()` — the
+        // same guard `route_to_find` above already gated on to decide
+        // whether to run at all — or is a shortcut chord `route_to_find`
+        // always declines (`Self::is_shortcut_chord`), so moving this
+        // check here changes nothing about which of the two ever claims a
+        // given key.
+        if let Some(action) = self.keymap(&event, backend) {
+            return self.apply_action(action, backend);
         }
         // A click on the formula bar opens the same in-progress edit F2
         // would, just with the caret rendered in the bar instead of over
@@ -3380,181 +3323,6 @@ impl AppLogic for CalcApp {
                 return Reaction::Redraw;
             }
         }
-        // Escape outside an edit collapses a range selection to the
-        // cursor and otherwise does nothing — it never quits. (While
-        // editing, `CellGrid::handle` cancels the edit with it instead.)
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, .. } = &event
-            && matches!(key, Key::Named(NamedKey::Escape))
-        {
-            self.grid.selection_anchor = None;
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
-        // Delete clears the whole selection's contents — the same
-        // `edit.clearContents` the context menu's "Clear Contents" item
-        // runs, so a Shift-extended range clears exactly like a menu
-        // click on it would, and GridCraft's own catalog shortcut for
-        // this id is `Delete` too. Guarded to outside an active edit and
-        // the formula bar, so a literal Delete there edits text instead
-        // of the sheet, and to no modifiers, so Ctrl+Delete/Shift+Delete
-        // etc. stay free for the grid or a future shortcut.
-        if self.grid.editing.is_none()
-            && !self.formula_focused
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && matches!(key, Key::Named(NamedKey::Delete))
-            && *modifiers == Modifiers::default()
-        {
-            let result = self
-                .sync_selection()
-                .and_then(|()| self.execute("edit.clearContents", json!({})));
-            if let Err(e) = result {
-                self.error = Some(e.to_string());
-            }
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
-        // Backspace clears the active cell alone — not the whole
-        // selection, unlike Delete above — and opens an empty edit on it,
-        // matching Excel. The clear is scoped to this one cell with an
-        // explicit `range` rather than going through `sync_selection`, so
-        // a Shift-extended selection's other cells are untouched; it's
-        // still its own undo step, same as any other `edit.clearContents`
-        // call. `start_editing` leaves `selection_anchor` as-is, so a
-        // Shift-extended range stays selected around the one cell now
-        // being edited — Excel does the same, and committing with Enter
-        // afterwards advances within that range like any other edit.
-        // Same "outside an active edit, no modifiers" guard as Delete
-        // above.
-        if self.grid.editing.is_none()
-            && !self.formula_focused
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && matches!(key, Key::Named(NamedKey::Backspace))
-            && *modifiers == Modifiers::default()
-        {
-            let a1 = self.cursor().a1();
-            if let Err(e) = self.execute("edit.clearContents", json!({ "range": a1 })) {
-                self.error = Some(e.to_string());
-            }
-            self.start_editing(String::new());
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
-        // Ctrl+S (Cmd+S on macOS) saves; Ctrl+Shift+S runs Save As —
-        // both only outside an active edit, so neither fights with
-        // typing a literal "s" into a cell.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-            && matches!(key, Key::Char('s') | Key::Char('S'))
-        {
-            let result = if modifiers.shift {
-                self.save_as_with_dialog(backend)
-            } else {
-                self.save(backend)
-            };
-            if let Err(e) = result {
-                self.error = Some(e.to_string());
-            }
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
-        // Ctrl+O (Cmd+O on macOS) opens — same "outside an active edit"
-        // guard as Ctrl+S above.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-            && matches!(key, Key::Char('o') | Key::Char('O'))
-        {
-            if let Err(e) = self.open_with_dialog(backend) {
-                self.error = Some(e.to_string());
-            }
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
-        // Ctrl+Z/Ctrl+Y (Cmd+Z/Cmd+Y on macOS) undo/redo through the
-        // engine's own history — same "outside an active edit" guard as
-        // Ctrl+S, so the shortcut never fights with typing a literal "z"
-        // or "y" into a cell.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-        {
-            let command = if matches!(key, Key::Char('z') | Key::Char('Z')) {
-                Some("edit.undo")
-            } else if matches!(key, Key::Char('y') | Key::Char('Y')) {
-                Some("edit.redo")
-            } else {
-                None
-            };
-            if let Some(command) = command {
-                if let Err(e) = self.execute(command, json!({})) {
-                    self.error = Some(e.to_string());
-                }
-                self.refresh(backend);
-                return Reaction::Redraw;
-            }
-        }
-        // Ctrl+PageUp/PageDown (Cmd on macOS) switch sheets through
-        // `sheet.previous`/`sheet.next` — GridCraft's own catalog
-        // shortcuts for these ids (`gridcraft_engine::cmd::sheet`).
-        // Checked before `self.grid.handle` further down, whose own
-        // `PageUp`/`PageDown` arms page the grid regardless of
-        // modifiers; same "outside an active edit" guard as every other
-        // shortcut above.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-        {
-            type SheetSwitch = fn(&mut CalcApp) -> anyhow::Result<()>;
-            let switch: Option<SheetSwitch> = if matches!(key, Key::Named(NamedKey::PageUp)) {
-                Some(CalcApp::previous_sheet)
-            } else if matches!(key, Key::Named(NamedKey::PageDown)) {
-                Some(CalcApp::next_sheet)
-            } else {
-                None
-            };
-            if let Some(switch) = switch {
-                if let Err(e) = switch(self) {
-                    self.error = Some(e.to_string());
-                }
-                self.refresh(backend);
-                return Reaction::Redraw;
-            }
-        }
-        // Ctrl+C/X (Cmd on macOS) copy/cut the selection through
-        // `crate::clipboard`'s bridge over `edit.copy`/`edit.cut`;
-        // Ctrl+D/Ctrl+R fill the selection down/right through
-        // `edit.fillDown`/`edit.fillRight`. Same "outside an active
-        // edit" guard as every other shortcut above, so none of these
-        // fight with typing a literal c/x/d/r into a cell. Ctrl+V has no
-        // arm here: quadraui's runtime intercepts the native paste
-        // keypress before it ever reaches `handle` as a `KeyPressed` — it
-        // arrives below as its own `UiEvent::ClipboardPaste` arm instead.
-        if self.grid.editing.is_none()
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
-            && (modifiers.ctrl || modifiers.cmd)
-        {
-            type Action = fn(&mut CalcApp, &mut dyn Backend) -> anyhow::Result<()>;
-            let action: Option<Action> = if matches!(key, Key::Char('c') | Key::Char('C')) {
-                Some(clipboard::copy)
-            } else if matches!(key, Key::Char('x') | Key::Char('X')) {
-                Some(clipboard::cut)
-            } else if matches!(key, Key::Char('d') | Key::Char('D')) {
-                Some(clipboard::fill_down)
-            } else if matches!(key, Key::Char('r') | Key::Char('R')) {
-                Some(clipboard::fill_right)
-            } else {
-                None
-            };
-            if let Some(action) = action {
-                if let Err(e) = action(self, backend) {
-                    self.error = Some(e.to_string());
-                }
-                self.refresh(backend);
-                return Reaction::Redraw;
-            }
-        }
         // `CellGrid::handle` has no notion of `WindowResized` (it owns no
         // viewport-size state of its own, only scroll/cursor), and the
         // conversion to `RoutedEvent` below has no arm for it either, so
@@ -3567,91 +3335,38 @@ impl AppLogic for CalcApp {
             self.refresh(backend);
             return Reaction::Redraw;
         }
-        // F2 pressed while an edit is already active toggles its
-        // keyboard mode instead of starting a new one — `CellGrid::handle`
-        // never claims F2 mid-edit (it answers `Handled::Ignored` so it
-        // bubbles here, see `CellEditMode`'s own module doc), precisely
-        // so the host gets to make this call.
+        // Point mode: while editing in `CellEditMode::Enter` with the caret
+        // in a point position (`point_mode::is_point_position`'s own doc
+        // spells out the rule), an arrow, Shift+arrow, PageUp or PageDown
+        // builds or extends an A1 reference into the edit text instead of
+        // being handed to `CellGrid::handle` — which would otherwise commit
+        // the edit and move the grid cursor, same as any other
+        // `CellEditMode::Enter` arrow; resolved through `Self::keymap`'s own
+        // `Action::PointAdvance`, already checked (and, on a match, already
+        // returned) in the single `Self::keymap` call above. Any other key
+        // while a session is live ends it here instead (but leaves the text
+        // it already inserted alone) without otherwise changing how that
+        // key is handled below — this part isn't itself an `Action`, since
+        // it's invalidating now-stale state before falling through to
+        // whatever handles the key next, not a user-facing effect of its
+        // own.
         if self.grid.editing.is_some()
-            && let UiEvent::KeyPressed { key, .. } = &event
-            && matches!(key, Key::Named(NamedKey::F(2)))
-        {
-            self.grid.edit_mode = match self.grid.edit_mode {
-                CellEditMode::Edit => CellEditMode::Enter,
-                // `CellEditMode` is `#[non_exhaustive]`, so a mode this
-                // app doesn't know about yet (and `CellEditMode::Enter`
-                // itself) both toggle to `Edit`.
-                _ => CellEditMode::Edit,
-            };
-            // Edit mode never points (`point_mode`'s own module doc), so
-            // a session live when F2 switches into it has nothing left
-            // to continue; switching back out of Edit couldn't have one
-            // running either. Either way, end it rather than let a stale
-            // session outlive the mode that started it.
-            self.point_mode = None;
-            self.refresh(backend);
-            return Reaction::Redraw;
-        }
-        // Point mode: while editing in `CellEditMode::Enter`
-        // with the caret in a point position (`point_mode::
-        // is_point_position`'s own doc spells out the rule), an arrow,
-        // Shift+arrow, PageUp or PageDown builds or extends an A1
-        // reference into the edit text instead of being handed to
-        // `CellGrid::handle` — which would otherwise commit the edit and
-        // move the grid cursor, same as any other `CellEditMode::Enter`
-        // arrow. Any other key while a session is live ends it (but
-        // leaves the text it already inserted alone) without otherwise
-        // changing how that key is handled below.
-        if let Some(edit) = self.grid.editing.clone()
             && self.grid.edit_mode == CellEditMode::Enter
-            && let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && self.point_mode.is_some()
+            && let UiEvent::KeyPressed { key, .. } = &event
+            && !matches!(
+                key,
+                Key::Named(
+                    NamedKey::Up
+                        | NamedKey::Down
+                        | NamedKey::Left
+                        | NamedKey::Right
+                        | NamedKey::PageUp
+                        | NamedKey::PageDown
+                )
+            )
         {
-            let page_rows = self
-                .grid
-                .cells
-                .len()
-                .saturating_sub(self.grid.frozen_rows)
-                .max(1) as isize;
-            let delta = match key {
-                Key::Named(NamedKey::Up) => Some((-1, 0)),
-                Key::Named(NamedKey::Down) => Some((1, 0)),
-                Key::Named(NamedKey::Left) => Some((0, -1)),
-                Key::Named(NamedKey::Right) => Some((0, 1)),
-                Key::Named(NamedKey::PageUp) => Some((-page_rows, 0)),
-                Key::Named(NamedKey::PageDown) => Some((page_rows, 0)),
-                _ => None,
-            };
-            match delta {
-                Some(delta) => {
-                    let inserted_end = self.point_mode.map(|p| p.inserted_end());
-                    if point_mode::is_point_position(&edit.text, edit.cursor, true, inserted_end) {
-                        let anchor = self.grid.cursor;
-                        let bounds = (self.grid.row_count, self.grid.col_count);
-                        let (session, splice_at, text) = PointSession::advance(
-                            self.point_mode,
-                            anchor,
-                            delta,
-                            modifiers.shift,
-                            bounds,
-                            edit.cursor,
-                        );
-                        let mut new_text = edit.text.clone();
-                        new_text.replace_range(splice_at.0..splice_at.1, &text);
-                        let cursor = session.inserted_end();
-                        self.grid.editing = Some(CellEditState {
-                            text: new_text,
-                            cursor,
-                            selection_anchor: None,
-                            placeholder: edit.placeholder,
-                        });
-                        self.point_mode = Some(session);
-                        self.refresh(backend);
-                        return Reaction::Redraw;
-                    }
-                }
-                None if self.point_mode.is_some() => self.point_mode = None,
-                None => {}
-            }
+            self.point_mode = None;
         }
         // Ctrl+V (Cmd on macOS): quadraui's runtime intercepts the native
         // paste keypress before it ever reaches `handle` as a `KeyPressed`
@@ -4001,6 +3716,362 @@ impl CalcApp {
             // trying to avoid that recompute the way a host windowing a
             // genuinely expensive data source might.
             _ => Reaction::Redraw,
+        }
+    }
+
+    /// Excel-style keymap: classifies one `UiEvent` into an [`Action`], or
+    /// `None` for anything a different part of `handle` owns. Pure — no
+    /// mutation, no `Session::execute` — so a second keymap (a different
+    /// set of chords resolving to the same `Action`s) is just another
+    /// method with this same `&self` signature, dropped in at `handle`'s
+    /// one call site with no change to [`Self::apply_action`].
+    ///
+    /// Each arm's own guard is this app's single source of truth for
+    /// whether that chord applies — `handle`'s one call site into this
+    /// method never re-checks or reorders what's decided here.
+    fn keymap(&self, event: &UiEvent, backend: &dyn Backend) -> Option<Action> {
+        let UiEvent::KeyPressed { key, modifiers, .. } = event else {
+            return None;
+        };
+        // Ctrl+F / Ctrl+H (Cmd on macOS) open find / find-and-replace over
+        // the sheet — or, already open, take the keyboard back. Outside an
+        // active edit, like every other shortcut below.
+        if self.grid.editing.is_none()
+            && (modifiers.ctrl || modifiers.cmd)
+            && !modifiers.shift
+            && matches!(key, Key::Char('f' | 'F' | 'h' | 'H'))
+        {
+            return Some(Action::OpenFind { replace: matches!(key, Key::Char('h' | 'H')) });
+        }
+        // Ctrl+Shift+P (Cmd+Shift+P on macOS), or a bare `:` on a
+        // TUI-shaped backend, opens the palette — outside an active edit,
+        // so neither shortcut fights with typing a literal `:` or capital
+        // `P` into a cell.
+        if self.grid.editing.is_none() && !self.formula_focused {
+            let ctrl_shift_p = (modifiers.ctrl || modifiers.cmd)
+                && modifiers.shift
+                && matches!(key, Key::Char('p') | Key::Char('P'));
+            let colon_on_tui = Self::is_tui_shaped(backend) && matches!(key, Key::Char(':'));
+            if ctrl_shift_p || colon_on_tui {
+                return Some(Action::OpenPalette);
+            }
+        }
+        // Ctrl+F1 (Cmd+F1 on macOS) toggles the ribbon — Excel's own
+        // shortcut for it.
+        if self.grid.editing.is_none()
+            && (modifiers.ctrl || modifiers.cmd)
+            && matches!(key, Key::Named(NamedKey::F(1)))
+        {
+            return Some(Action::ToggleRibbon);
+        }
+        // Ctrl+F3 (Cmd+F3 on macOS) toggles the Name Manager sidebar.
+        if self.grid.editing.is_none()
+            && (modifiers.ctrl || modifiers.cmd)
+            && matches!(key, Key::Named(NamedKey::F(3)))
+        {
+            return Some(Action::ToggleSidebar);
+        }
+        // Escape outside an edit collapses a range selection to the cursor
+        // and otherwise does nothing — it never quits. (While editing,
+        // `CellGrid::handle` cancels the edit with it instead.)
+        if self.grid.editing.is_none() && matches!(key, Key::Named(NamedKey::Escape)) {
+            return Some(Action::CollapseSelection);
+        }
+        // Delete clears the whole selection's contents; guarded to outside
+        // an active edit and the formula bar, and to no modifiers, so
+        // Ctrl+Delete/Shift+Delete etc. stay free for the grid or a future
+        // shortcut.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && matches!(key, Key::Named(NamedKey::Delete))
+            && *modifiers == Modifiers::default()
+        {
+            return Some(Action::ClearSelection);
+        }
+        // Backspace clears the active cell alone — not the whole
+        // selection — and opens an empty edit on it, matching Excel. Same
+        // "outside an active edit, no modifiers" guard as Delete above.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && matches!(key, Key::Named(NamedKey::Backspace))
+            && *modifiers == Modifiers::default()
+        {
+            return Some(Action::ClearActiveCellAndEdit);
+        }
+        // Ctrl+S (Cmd+S on macOS) saves; Ctrl+Shift+S runs Save As — both
+        // only outside an active edit.
+        if self.grid.editing.is_none()
+            && (modifiers.ctrl || modifiers.cmd)
+            && matches!(key, Key::Char('s') | Key::Char('S'))
+        {
+            return Some(Action::Save { save_as: modifiers.shift });
+        }
+        // Ctrl+O (Cmd+O on macOS) opens — same "outside an active edit"
+        // guard as Ctrl+S above.
+        if self.grid.editing.is_none()
+            && (modifiers.ctrl || modifiers.cmd)
+            && matches!(key, Key::Char('o') | Key::Char('O'))
+        {
+            return Some(Action::Open);
+        }
+        // Ctrl+Z/Ctrl+Y (Cmd+Z/Cmd+Y on macOS) undo/redo through the
+        // engine's own history — same "outside an active edit" guard as
+        // Ctrl+S, so the shortcut never fights with typing a literal "z"
+        // or "y" into a cell.
+        if self.grid.editing.is_none() && (modifiers.ctrl || modifiers.cmd) {
+            if matches!(key, Key::Char('z') | Key::Char('Z')) {
+                return Some(Action::Undo);
+            }
+            if matches!(key, Key::Char('y') | Key::Char('Y')) {
+                return Some(Action::Redo);
+            }
+        }
+        // Ctrl+PageUp/PageDown (Cmd on macOS) switch sheets through
+        // `sheet.previous`/`sheet.next` — checked before `self.grid.handle`
+        // further down, whose own `PageUp`/`PageDown` arms page the grid
+        // regardless of modifiers; same "outside an active edit" guard as
+        // every other shortcut above.
+        if self.grid.editing.is_none() && (modifiers.ctrl || modifiers.cmd) {
+            if matches!(key, Key::Named(NamedKey::PageUp)) {
+                return Some(Action::PreviousSheet);
+            }
+            if matches!(key, Key::Named(NamedKey::PageDown)) {
+                return Some(Action::NextSheet);
+            }
+        }
+        // Ctrl+C/X (Cmd on macOS) copy/cut the selection; Ctrl+D/Ctrl+R
+        // fill the selection down/right. Same "outside an active edit"
+        // guard as every other shortcut above, so none of these fight with
+        // typing a literal c/x/d/r into a cell. Ctrl+V has no arm here:
+        // quadraui's runtime intercepts the native paste keypress before it
+        // ever reaches `handle` as a `KeyPressed` — it arrives as its own
+        // `UiEvent::ClipboardPaste` arm instead.
+        if self.grid.editing.is_none() && (modifiers.ctrl || modifiers.cmd) {
+            if matches!(key, Key::Char('c') | Key::Char('C')) {
+                return Some(Action::Copy);
+            }
+            if matches!(key, Key::Char('x') | Key::Char('X')) {
+                return Some(Action::Cut);
+            }
+            if matches!(key, Key::Char('d') | Key::Char('D')) {
+                return Some(Action::FillDown);
+            }
+            if matches!(key, Key::Char('r') | Key::Char('R')) {
+                return Some(Action::FillRight);
+            }
+        }
+        // F2 pressed while an edit is already active toggles its keyboard
+        // mode instead of starting a new one — `CellGrid::handle` never
+        // claims F2 mid-edit (it answers `Handled::Ignored` so it bubbles
+        // here, see `CellEditMode`'s own module doc), precisely so the
+        // host gets to make this call.
+        if self.grid.editing.is_some() && matches!(key, Key::Named(NamedKey::F(2))) {
+            return Some(Action::ToggleEditMode);
+        }
+        // Point mode: while editing in `CellEditMode::Enter` with the caret
+        // in a point position (`point_mode::is_point_position`'s own doc
+        // spells out the rule), an arrow, Shift+arrow, PageUp or PageDown
+        // builds or extends an A1 reference into the edit text instead of
+        // being handed to `CellGrid::handle`.
+        if let Some(edit) = &self.grid.editing
+            && self.grid.edit_mode == CellEditMode::Enter
+        {
+            let page_rows = self
+                .grid
+                .cells
+                .len()
+                .saturating_sub(self.grid.frozen_rows)
+                .max(1) as isize;
+            let delta = match key {
+                Key::Named(NamedKey::Up) => Some((-1, 0)),
+                Key::Named(NamedKey::Down) => Some((1, 0)),
+                Key::Named(NamedKey::Left) => Some((0, -1)),
+                Key::Named(NamedKey::Right) => Some((0, 1)),
+                Key::Named(NamedKey::PageUp) => Some((-page_rows, 0)),
+                Key::Named(NamedKey::PageDown) => Some((page_rows, 0)),
+                _ => None,
+            };
+            if let Some(delta) = delta {
+                let inserted_end = self.point_mode.map(|p| p.inserted_end());
+                if point_mode::is_point_position(&edit.text, edit.cursor, true, inserted_end) {
+                    return Some(Action::PointAdvance { delta, extend: modifiers.shift });
+                }
+            }
+        }
+        None
+    }
+
+    /// The one place an [`Action`] a keymap produced turns into engine
+    /// commands and app-state updates — see `crate::action`'s own module
+    /// doc for why the two are split.
+    fn apply_action(&mut self, action: Action, backend: &mut dyn Backend) -> Reaction {
+        match action {
+            Action::OpenFind { replace } => {
+                self.open_find(replace, backend);
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::OpenPalette => {
+                // Classification (`spec.info(session)`'s own preconditions)
+                // reads the engine's selection, so it must already match
+                // the UI's before `CommandPalette::open` snapshots it — see
+                // `sync_selection`'s own doc.
+                if let Err(e) = self.sync_selection() {
+                    self.error = Some(e.to_string());
+                }
+                // `AppMenu::handle_ui_event` routes no closed-menu key but
+                // an Alt mnemonic, and no open-menu key matches this chord
+                // either, so it falls through here `Ignored` even while a
+                // dropdown is open (no mnemonic/arrow/Enter/mouse shape
+                // matches it). Without this, the menu's own `open_item`
+                // would stay `Some` underneath — and, once the palette
+                // later closes, interactive again — while the palette is
+                // modally open on top of it.
+                self.app_menu.dismiss(backend);
+                self.palette = Some(CommandPalette::open(&self.session));
+                Reaction::Redraw
+            }
+            Action::ToggleRibbon => self.run_command_id(menu::RIBBON_VISIBLE, backend),
+            Action::ToggleSidebar => {
+                self.sidebar.toggle();
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::CollapseSelection => {
+                self.grid.selection_anchor = None;
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::ClearSelection => {
+                let result = self
+                    .sync_selection()
+                    .and_then(|()| self.execute("edit.clearContents", json!({})));
+                if let Err(e) = result {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::ClearActiveCellAndEdit => {
+                // Scoped to this one cell with an explicit `range` rather
+                // than going through `sync_selection`, so a Shift-extended
+                // selection's other cells are untouched; it's still its
+                // own undo step, same as any other `edit.clearContents`
+                // call. `start_editing` leaves `selection_anchor` as-is,
+                // so a Shift-extended range stays selected around the one
+                // cell now being edited — Excel does the same, and
+                // committing with Enter afterwards advances within that
+                // range like any other edit.
+                let a1 = self.cursor().a1();
+                if let Err(e) = self.execute("edit.clearContents", json!({ "range": a1 })) {
+                    self.error = Some(e.to_string());
+                }
+                self.start_editing(String::new());
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::Save { save_as } => {
+                let result = if save_as {
+                    self.save_as_with_dialog(backend)
+                } else {
+                    self.save(backend)
+                };
+                if let Err(e) = result {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::Open => {
+                if let Err(e) = self.open_with_dialog(backend) {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::Undo | Action::Redo => {
+                let command = if matches!(action, Action::Undo) {
+                    "edit.undo"
+                } else {
+                    "edit.redo"
+                };
+                if let Err(e) = self.execute(command, json!({})) {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::PreviousSheet | Action::NextSheet => {
+                let result = if matches!(action, Action::PreviousSheet) {
+                    self.previous_sheet()
+                } else {
+                    self.next_sheet()
+                };
+                if let Err(e) = result {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::Copy | Action::Cut | Action::FillDown | Action::FillRight => {
+                type ClipboardFn = fn(&mut CalcApp, &mut dyn Backend) -> anyhow::Result<()>;
+                let f: ClipboardFn = match action {
+                    Action::Copy => clipboard::copy,
+                    Action::Cut => clipboard::cut,
+                    Action::FillDown => clipboard::fill_down,
+                    _ => clipboard::fill_right,
+                };
+                if let Err(e) = f(self, backend) {
+                    self.error = Some(e.to_string());
+                }
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::ToggleEditMode => {
+                self.grid.edit_mode = match self.grid.edit_mode {
+                    CellEditMode::Edit => CellEditMode::Enter,
+                    // `CellEditMode` is `#[non_exhaustive]`, so a mode this
+                    // app doesn't know about yet (and `CellEditMode::Enter`
+                    // itself) both toggle to `Edit`.
+                    _ => CellEditMode::Edit,
+                };
+                // Edit mode never points (`point_mode`'s own module doc),
+                // so a session live when F2 switches into it has nothing
+                // left to continue; switching back out of Edit couldn't
+                // have one running either. Either way, end it rather than
+                // let a stale session outlive the mode that started it.
+                self.point_mode = None;
+                self.refresh(backend);
+                Reaction::Redraw
+            }
+            Action::PointAdvance { delta, extend } => {
+                // `Self::keymap` only returns this `Action` with
+                // `self.grid.editing` already `Some`, one call stack frame
+                // away from here.
+                let edit = self.grid.editing.clone().expect("keymap checked editing.is_some()");
+                let anchor = self.grid.cursor;
+                let bounds = (self.grid.row_count, self.grid.col_count);
+                let (session, splice_at, text) = PointSession::advance(
+                    self.point_mode,
+                    anchor,
+                    delta,
+                    extend,
+                    bounds,
+                    edit.cursor,
+                );
+                let mut new_text = edit.text.clone();
+                new_text.replace_range(splice_at.0..splice_at.1, &text);
+                let cursor = session.inserted_end();
+                self.grid.editing = Some(CellEditState {
+                    text: new_text,
+                    cursor,
+                    selection_anchor: None,
+                    placeholder: edit.placeholder,
+                });
+                self.point_mode = Some(session);
+                self.refresh(backend);
+                Reaction::Redraw
+            }
         }
     }
 
