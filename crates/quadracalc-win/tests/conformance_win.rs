@@ -344,3 +344,9 @@ fn win_file_backstage_opens_and_routes_nav_and_cards() {
     let mut driver = WinDriver::new(app, W, H);
     scenarios::file_backstage_opens_and_routes_nav_and_cards(&mut driver);
 }
+
+#[test]
+fn win_keymap_toggle_swaps_the_status_bar_mode_badge() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}

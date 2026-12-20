@@ -103,6 +103,24 @@ pub fn entries(session: &Session) -> Vec<Entry> {
         .collect()
 }
 
+/// Rows with no `CATALOG` placement that only the command palette shows
+/// — `CommandPalette::open`'s own doc explains why these can't just
+/// join [`entries`]'s output. Unconditionally enabled: unlike a catalog
+/// command, a toggle like `crate::menu::KEYMAP_TOGGLE` has no
+/// `Session`-derived precondition to fail.
+fn extra_entries() -> Vec<Entry> {
+    vec![Entry {
+        id: crate::menu::KEYMAP_TOGGLE,
+        tab: "View",
+        group: "Keymap",
+        label: "Toggle Vim Keymap",
+        enabled: true,
+        disabled_reason: None,
+        picker: false,
+        prompt: false,
+    }]
+}
+
 fn classify(session: &Session, id: &str) -> (bool, Option<String>) {
     let Some(spec) = find_command(id) else {
         return (false, Some("not implemented by this engine".to_string()));
@@ -375,9 +393,18 @@ pub struct CommandPalette {
 impl CommandPalette {
     /// Snapshot `session`'s catalog classification and show every row
     /// (empty query = no filtering), selecting the first one.
+    ///
+    /// [`entries`] alone, appended with [`extra_entries`]: [`entries`]
+    /// stays one row per `CATALOG` entry (`entries`'s own callers in
+    /// `crate::menu` need that exact 1:1 shape), so a sentinel id with
+    /// no catalog placement — `crate::menu::KEYMAP_TOGGLE` today — is
+    /// folded in here instead, where only the palette reads it.
     pub fn open(session: &Session) -> Self {
         let mut palette = Self {
-            entries: entries(session),
+            entries: entries(session)
+                .into_iter()
+                .chain(extra_entries())
+                .collect(),
             query: String::new(),
             cursor: 0,
             filtered: Vec::new(),
@@ -637,6 +664,27 @@ mod tests {
         assert!(rows[0].label.starts_with("Freeze"), "{labels:?}");
     }
 
+    /// `extra_entries`'s own keymap-toggle row — not in `CATALOG`, so
+    /// unreachable through `entries` alone, but findable and runnable
+    /// from a freshly-opened palette the same as any catalog row.
+    #[test]
+    fn the_keymap_toggle_is_reachable_and_enabled_from_the_palette() {
+        let s = session();
+        let mut palette = CommandPalette::open(&s);
+        for c in "Keymap".chars() {
+            palette.handle_key(&Key::Char(c), &Modifiers::default());
+        }
+        let labels: Vec<&str> = palette.filtered().iter().map(|e| e.label).collect();
+        assert!(
+            labels.contains(&"Toggle Vim Keymap"),
+            "expected the keymap toggle among {labels:?}"
+        );
+        assert_eq!(
+            palette.handle_key(&Key::Named(NamedKey::Enter), &Modifiers::default()),
+            Outcome::Run(crate::menu::KEYMAP_TOGGLE)
+        );
+    }
+
     #[test]
     fn freeze_panes_runs_from_the_palette() {
         let s = session();
@@ -767,7 +815,13 @@ mod tests {
     fn fuzzy_query_narrows_to_matching_labels() {
         let s = session();
         let mut palette = CommandPalette::open(&s);
-        assert_eq!(palette.filtered().len(), CATALOG.len());
+        // `CommandPalette::open`'s own doc: one row per `CATALOG` entry,
+        // plus `extra_entries`'s own non-catalog rows (the keymap
+        // toggle today).
+        assert_eq!(
+            palette.filtered().len(),
+            CATALOG.len() + extra_entries().len()
+        );
 
         for c in "bold".chars() {
             assert_eq!(

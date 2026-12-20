@@ -50,6 +50,12 @@ fn main() -> std::process::ExitCode {
     // tell this real run apart from a unit test or fixture; see
     // `CalcApp::set_recent_store_path`'s own doc.
     app.set_recent_store_path(quadracalc_core::CalcApp::default_recent_store_path());
+    // Startup keymap setting: read once here, never by `CalcApp` itself
+    // — see `CalcApp::set_keymap`'s own doc for why. Default is
+    // `Keymap::Excel`.
+    app.set_keymap(quadracalc_core::CalcApp::load_keymap_setting(
+        quadracalc_core::CalcApp::default_keymap_setting_path().as_deref(),
+    ));
 
     if !args.mcp {
         return match quadraui::win::run_with(app, run_config()) {

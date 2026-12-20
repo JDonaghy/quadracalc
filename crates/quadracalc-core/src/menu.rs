@@ -102,22 +102,35 @@ pub const NERD_FONT_GLYPHS: &str = "quadracalc.nerdFontGlyphs";
 /// on a narrow/short TUI viewport (`CalcApp::default_ribbon_visible`).
 pub const RIBBON_VISIBLE: &str = "quadracalc.ribbonVisible";
 
+/// Id for the Excel/vim keymap switch — an app setting
+/// with no catalog counterpart, toggled by `CalcApp::run_command_id`
+/// exactly like the three ids above, but also surfaced in the command
+/// palette (`crate::palette::CommandPalette::open`'s own extra entry),
+/// unlike those three — see `crate::keymap`'s own module doc for why
+/// this one needs the palette too. Spelled `keymap.toggle` rather than
+/// this module's own `quadracalc.*` convention: the issue ties the name
+/// to quadraui#3580's shared command-naming decision across vimcode,
+/// quadpad and quadracalc, to be revisited once that lands.
+pub const KEYMAP_TOGGLE: &str = "keymap.toggle";
+
 /// Build this frame's menu bar from `session`'s current classification
 /// (`palette::entries`) — the same enabled/disabled-with-reason logic
 /// the command palette already uses, so e.g. "Undo" greys out the
 /// moment there's nothing left to undo.
 pub fn menus(session: &Session) -> Vec<MenuDef> {
-    menus_for(session, true, false, true)
+    menus_for(session, true, false, true, false)
 }
 
 /// [`menus`], with View › Banded Rows checked when `banded_rows`, View ›
-/// Nerd Font Glyphs checked when `nerd_font_glyphs`, and View › Ribbon
-/// checked when `ribbon_visible`.
+/// Nerd Font Glyphs checked when `nerd_font_glyphs`, View › Ribbon
+/// checked when `ribbon_visible`, and View › Vim Keymap checked when
+/// `vim_keymap`.
 pub fn menus_for(
     session: &Session,
     banded_rows: bool,
     nerd_font_glyphs: bool,
     ribbon_visible: bool,
+    vim_keymap: bool,
 ) -> Vec<MenuDef> {
     let entries = palette::entries(session);
     let mut menus: Vec<MenuDef> = TABS
@@ -159,6 +172,9 @@ pub fn menus_for(
         let mut ribbon = action(RIBBON_VISIBLE, "Ribbon");
         ribbon.checked = Some(ribbon_visible);
         view.items.push(ribbon);
+        let mut keymap = action(KEYMAP_TOGGLE, "Vim Keymap");
+        keymap.checked = Some(vim_keymap);
+        view.items.push(keymap);
     }
     menus
 }
@@ -549,7 +565,7 @@ mod tests {
     fn nerd_font_glyphs_and_ribbon_visible_reflect_the_flags_menus_for_is_given() {
         let mut session = Session::new();
         session.new_workbook();
-        let view = menus_for(&session, false, true, false)
+        let view = menus_for(&session, false, true, false, true)
             .into_iter()
             .find(|m| m.id.as_str() == "menu:view")
             .unwrap();
@@ -574,5 +590,12 @@ mod tests {
             .find(|i| i.id == Some(WidgetId::new(BANDED_ROWS)))
             .expect("View menu should still have Banded Rows");
         assert_eq!(banded.checked, Some(false));
+
+        let keymap = view
+            .items
+            .iter()
+            .find(|i| i.id == Some(WidgetId::new(KEYMAP_TOGGLE)))
+            .expect("View menu should have a Vim Keymap item");
+        assert_eq!(keymap.checked, Some(true));
     }
 }

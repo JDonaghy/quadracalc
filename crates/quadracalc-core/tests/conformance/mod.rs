@@ -1725,6 +1725,37 @@ pub fn file_backstage_opens_and_routes_nav_and_cards<D: ConformanceDriver>(d: &m
     );
 }
 
+/// View › Vim Keymap and the command palette's own "Toggle Vim Keymap"
+/// row both run the same `keymap.toggle` command — the status bar's
+/// `READY` badge becomes `NORMAL` the moment the keymap switches, with
+/// nothing else on screen changing (switching keymaps never moves the
+/// cursor or the selection). Driven through the palette here, since
+/// `click_text("View")` can't yet disambiguate the dropdown's own
+/// "View" label from the menu bar's top-level one any more cleanly than
+/// a ribbon tab can (`click_ribbon_tab`'s own doc) — `menu.rs`'s own
+/// unit tests already cover the View menu item directly. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn keymap_toggle_swaps_the_status_bar_mode_badge<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    assert!(
+        d.screen_has("READY"),
+        "Excel is this app's own startup default keymap"
+    );
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Keymap");
+    assert!(
+        d.screen_has("Keymap"),
+        "the palette should offer the keymap toggle by name"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("NORMAL"),
+        "switching to the vim keymap should swap the status bar's READY badge for NORMAL"
+    );
+    assert!(!d.screen_has("READY"));
+}
+
 /// A scratch `crate::file_backstage` MRU store, unique to this process
 /// and a caller-chosen label, for the span of one test — the directory
 /// [`scratch_recent_store`] creates and whose `Drop` impl deletes it

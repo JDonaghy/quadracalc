@@ -340,3 +340,9 @@ fn mac_file_backstage_opens_and_routes_nav_and_cards() {
     let mut driver = MacDriver::new(app, W, H);
     scenarios::file_backstage_opens_and_routes_nav_and_cards(&mut driver);
 }
+
+#[test]
+fn mac_keymap_toggle_swaps_the_status_bar_mode_badge() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}
