@@ -578,3 +578,9 @@ fn tui_file_backstage_opens_and_routes_nav_and_cards() {
     let mut driver = TuiDriver::new(app, 80, 24);
     scenarios::file_backstage_opens_and_routes_nav_and_cards(&mut driver);
 }
+
+#[test]
+fn tui_keymap_toggle_swaps_the_status_bar_mode_badge() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}

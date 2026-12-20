@@ -19,6 +19,7 @@ mod find;
 pub mod format_picker;
 mod formula_bar;
 pub mod function_picker;
+mod keymap;
 mod menu;
 pub mod palette;
 mod param_prompt;
@@ -32,3 +33,4 @@ mod ui_requests;
 
 pub use address::{Address, column_label};
 pub use app::{CalcApp, Mode, View};
+pub use keymap::Keymap;

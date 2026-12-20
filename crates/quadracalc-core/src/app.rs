@@ -55,6 +55,7 @@ use crate::find::{self, FindBar};
 use crate::format_picker::{self, FormatPicker, PickerOutcome};
 use crate::formula_bar::{self, Bands};
 use crate::function_picker::{self, FunctionPicker, Outcome as FunctionPickerOutcome};
+use crate::keymap::{self, Keymap};
 use crate::menu;
 use crate::palette::{CommandPalette, Outcome as PaletteOutcome};
 use crate::param_prompt::{self, ParamPrompt, PromptOutcome};
@@ -200,6 +201,20 @@ pub struct CalcApp {
     /// the user's explicit choice persists regardless of viewport size
     /// from then on.
     ribbon_visible: Option<bool>,
+    /// Which keyboard layer `Self::keymap`/`Self::apply_action` resolve
+    /// a key chord through this session — `menu::KEYMAP_TOGGLE` (View ›
+    /// Vim Keymap, and the command palette, see `crate::palette`'s own
+    /// `extra_entries`) flips it through `run_command_id`. `Keymap::
+    /// Excel` on every `Self::new`, on purpose, same reasoning as
+    /// `recent_store`'s own doc: this field is the *runtime* value only,
+    /// never persisted from here — the *startup* default lives in
+    /// `crate::keymap`'s own settings file, read once by each binary's
+    /// `main()` through `Self::default_keymap_setting_path` and handed
+    /// in with `Self::set_keymap` before the first `setup`/`handle`
+    /// call, exactly like `recent_store`'s own opt-in. Toggling this at
+    /// runtime changes only the current session — it never rewrites
+    /// that file.
+    keymap: Keymap,
     /// Which ribbon tab's `Toolbar` `render` paints below the tab strip
     /// — `None` until the user clicks a different tab, same shape as
     /// `ribbon_visible`. `Self::resolved_ribbon_active_tab` is the one
@@ -408,6 +423,16 @@ pub struct View {
     /// What the keyboard is driving right now — the status bar's mode
     /// badge and the key hints beside it follow it.
     pub mode: Mode,
+    /// This session's active keymap (`CalcApp::keymap`) — `Mode::badge`
+    /// reads it to pick Excel's own badge words or vim's mode names.
+    pub keymap: Keymap,
+    /// Whether the current selection spans more than one cell — the
+    /// same `top == bottom && left == right` test `CalcApp::refresh`'s
+    /// own `selection_label` already computes, carried through so
+    /// `Mode::badge` can show vim's own `VISUAL` for a range selection
+    /// instead of `NORMAL` without recomputing `grid.selection_bounds`
+    /// itself. Meaningless (and unread) outside `Keymap::Vim`.
+    pub selection_is_range: bool,
     /// Whether this frame is for a terminal, where `:` opens the palette.
     pub tui_shaped: bool,
     /// The active sheet's charts (`crate::chart_view::charts`), resolved
@@ -446,11 +471,25 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn badge(self) -> &'static str {
-        match self {
-            Mode::Ready => " READY ",
-            Mode::Edit => " EDIT ",
-            Mode::Find => " FIND ",
+    /// The status bar's own badge text for this mode under `keymap` —
+    /// Excel's own words for `Keymap::Excel`, or vim's own mode names
+    /// for `Keymap::Vim`:
+    /// `Ready` becomes `NORMAL` (or `VISUAL` once `is_range` — a
+    /// multi-cell selection, vim's own "visual mode" shape — is true),
+    /// `Edit` becomes `INSERT`, and `Find` (the find/replace panel
+    /// having the keyboard, vim's own `/` search) becomes `COMMAND`.
+    /// `is_range` only ever changes anything under `Keymap::Vim`: Excel
+    /// has no equivalent of vim's visual mode, so a range selection
+    /// still just reads `READY` there, same as it always has.
+    fn badge(self, keymap: Keymap, is_range: bool) -> &'static str {
+        match (keymap, self) {
+            (Keymap::Excel, Mode::Ready) => " READY ",
+            (Keymap::Excel, Mode::Edit) => " EDIT ",
+            (Keymap::Excel, Mode::Find) => " FIND ",
+            (Keymap::Vim, Mode::Ready) if is_range => " VISUAL ",
+            (Keymap::Vim, Mode::Ready) => " NORMAL ",
+            (Keymap::Vim, Mode::Edit) => " INSERT ",
+            (Keymap::Vim, Mode::Find) => " COMMAND ",
         }
     }
 
@@ -513,6 +552,7 @@ impl CalcApp {
             striped: true,
             nerd_font_glyphs: false,
             ribbon_visible: None,
+            keymap: Keymap::default(),
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
             ribbon_focus: None,
@@ -552,6 +592,40 @@ impl CalcApp {
     /// binary's `main()` passes this to that setter itself.
     pub fn default_recent_store_path() -> Option<std::path::PathBuf> {
         file_backstage::default_recent_store_path()
+    }
+
+    /// Set this session's active [`Keymap`] — `Self::new`'s own default
+    /// is always `Keymap::Excel` (see that field's own doc for why), so
+    /// each binary's `main()` calls this once at startup with whatever
+    /// [`keymap::load_keymap_setting`] reports for
+    /// [`Self::default_keymap_setting_path`], before the first `setup`/
+    /// `handle` call. `run_command_id`'s own `menu::KEYMAP_TOGGLE` arm
+    /// calls this too, at runtime, but never persists the change — see
+    /// `Self::keymap`'s own doc.
+    pub fn set_keymap(&mut self, keymap: Keymap) {
+        self.keymap = keymap;
+    }
+
+    /// The real keymap-setting path — under this app's own config
+    /// directory, resolved from the environment (see
+    /// [`keymap::default_keymap_setting_path`]'s own doc). Not read by
+    /// [`Self::new`] automatically, same "explicit opt-in" shape as
+    /// [`Self::default_recent_store_path`]: each binary's `main()`
+    /// passes this to [`keymap::load_keymap_setting`] and the result to
+    /// [`Self::set_keymap`] itself.
+    pub fn default_keymap_setting_path() -> Option<std::path::PathBuf> {
+        keymap::default_keymap_setting_path()
+    }
+
+    /// The startup [`Keymap`] persisted at `path` — `Keymap::Excel` on
+    /// anything missing, unreadable or unrecognized there (see
+    /// [`keymap::load_keymap_setting`]'s own doc). Each binary's
+    /// `main()` calls this once, with
+    /// [`Self::default_keymap_setting_path`]'s own result, and hands
+    /// what it gets back to [`Self::set_keymap`] before the app's first
+    /// `setup`/`handle` call.
+    pub fn load_keymap_setting(path: Option<&std::path::Path>) -> Keymap {
+        keymap::load_keymap_setting(path)
     }
 
     /// A workbook with a sample sheet worth a first look: a frozen label
@@ -2008,7 +2082,8 @@ impl CalcApp {
 
         let a1 = self.cursor().a1();
         let (top, left, bottom, right) = self.grid.selection_bounds();
-        let selection_label = if top == bottom && left == right {
+        let selection_is_range = !(top == bottom && left == right);
+        let selection_label = if !selection_is_range {
             a1.clone()
         } else {
             format!(
@@ -2087,6 +2162,7 @@ impl CalcApp {
             self.striped,
             self.nerd_font_glyphs,
             ribbon_visible,
+            self.keymap == Keymap::Vim,
         ));
         // Rebuilt unconditionally, same as `app_menu` just above — see
         // `View::ribbon_tabs`'s own doc for why this doesn't gate on
@@ -2106,6 +2182,8 @@ impl CalcApp {
             formula,
             error: self.error.clone(),
             mode: self.mode(),
+            keymap: self.keymap,
+            selection_is_range,
             tui_shaped: Self::is_tui_shaped(backend),
             pointing: self.point_mode.is_some(),
         };
@@ -2334,7 +2412,8 @@ impl View {
         // never instead of it — point mode only ever runs on top of
         // `CellEditMode::Enter`.
         let point_label = self.pointing.then_some(" Point ");
-        let used = self.mode.badge().chars().count()
+        let badge = self.mode.badge(self.keymap, self.selection_is_range);
+        let used = badge.chars().count()
             + edit_submode.map_or(0, str::len)
             + point_label.map_or(0, str::len)
             + self.selection_label.chars().count()
@@ -2353,7 +2432,7 @@ impl View {
             id: WidgetId::new("status"),
             left_segments: {
                 let mut left = vec![StatusBarSegment {
-                    text: self.mode.badge().into(),
+                    text: badge.into(),
                     fg: Color::rgb(255, 255, 255),
                     bg: badge_bg,
                     bold: true,
@@ -4850,9 +4929,9 @@ impl CalcApp {
 
     /// Run one command a menu item, a context-menu item or the palette
     /// names: the few ids this app handles itself (quit, find/replace,
-    /// banded rows, Nerd Font Glyphs, the ribbon's visibility), a
-    /// parameter picker for the ids that need one, and every other
-    /// catalog id through the engine.
+    /// banded rows, Nerd Font Glyphs, the ribbon's visibility, the
+    /// Excel/vim keymap switch), a parameter picker for the ids that
+    /// need one, and every other catalog id through the engine.
     fn run_command_id(&mut self, id_str: &str, backend: &mut dyn Backend) -> Reaction {
         if id_str == menu::QUIT {
             return self.request_quit(backend);
@@ -4870,6 +4949,14 @@ impl CalcApp {
         if id_str == menu::RIBBON_VISIBLE {
             let resolved = self.resolved_ribbon_visible(backend);
             self.ribbon_visible = Some(!resolved);
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        // Runtime-only: this never calls `keymap::save_keymap_setting`,
+        // so toggling here changes only this session, never what the
+        // next one starts in.
+        if id_str == menu::KEYMAP_TOGGLE {
+            self.keymap = self.keymap.toggled();
             self.refresh(backend);
             return Reaction::Redraw;
         }
@@ -6466,5 +6553,108 @@ mod tests {
             "Ctrl+Q should still quit (nothing unsaved) even while the \
              ribbon's own keyboard cursor is parked from a click"
         );
+    }
+
+    /// `Mode::badge`'s own mapping from Excel's badge words to vim's
+    /// mode names — `Keymap::Excel` keeps every word unchanged, and
+    /// `Keymap::Vim` renames `Ready`/`Edit`/`Find` to `NORMAL`/
+    /// `INSERT`/`COMMAND`, with `Ready` becoming `VISUAL` instead once
+    /// `is_range` (a multi-cell selection) is true.
+    #[test]
+    fn mode_badge_maps_excel_words_to_vim_mode_names() {
+        assert_eq!(Mode::Ready.badge(Keymap::Excel, false), " READY ");
+        assert_eq!(Mode::Edit.badge(Keymap::Excel, false), " EDIT ");
+        assert_eq!(Mode::Find.badge(Keymap::Excel, false), " FIND ");
+        // Excel has no visual-mode equivalent — a range selection still
+        // reads plain "READY" under this keymap.
+        assert_eq!(Mode::Ready.badge(Keymap::Excel, true), " READY ");
+
+        assert_eq!(Mode::Ready.badge(Keymap::Vim, false), " NORMAL ");
+        assert_eq!(Mode::Ready.badge(Keymap::Vim, true), " VISUAL ");
+        assert_eq!(Mode::Edit.badge(Keymap::Vim, false), " INSERT ");
+        assert_eq!(Mode::Find.badge(Keymap::Vim, false), " COMMAND ");
+    }
+
+    /// View › Vim Keymap (and the palette's own "Toggle Vim Keymap" row)
+    /// both run `menu::KEYMAP_TOGGLE` through `run_command_id` — this
+    /// flips `CalcApp::keymap` in memory and drives the status bar's
+    /// mode badge from it on the very next `refresh`, without touching
+    /// cursor, selection or undo history.
+    #[test]
+    fn keymap_toggle_flips_the_active_keymap_and_the_status_badge() {
+        let mut app = CalcApp::with_sample().unwrap();
+        let mut b = backend();
+        app.setup(&mut b);
+        app.handle(key(NamedKey::Down, Modifiers::default()), &mut b);
+        let cursor_before = app.cursor();
+        let selection_before = app.view().selection_label.clone();
+
+        assert_eq!(app.view().keymap, Keymap::Excel, "Excel is the default");
+        assert_eq!(app.view().mode, Mode::Ready);
+
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert_eq!(app.view().keymap, Keymap::Vim);
+        assert_eq!(
+            app.cursor(),
+            cursor_before,
+            "switching keymaps must not move the cursor"
+        );
+        assert_eq!(app.view().selection_label, selection_before);
+
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert_eq!(
+            app.view().keymap,
+            Keymap::Excel,
+            "toggling twice returns to Excel"
+        );
+    }
+
+    /// A multi-cell selection reads `VISUAL` instead of `NORMAL` once
+    /// the vim keymap is active — `Mode::badge`'s own `is_range` arm,
+    /// driven end to end through `CalcApp::refresh`'s own
+    /// `View::selection_is_range`.
+    #[test]
+    fn a_range_selection_under_the_vim_keymap_reads_visual() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.setup(&mut b);
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert!(!app.view().selection_is_range);
+
+        app.handle(key(NamedKey::Right, shift()), &mut b);
+        assert!(app.view().selection_is_range);
+    }
+
+    /// A restart-style assertion that the persisted setting selects the
+    /// keymap on the next launch: `keymap::save_keymap_setting` writes
+    /// the startup default, and a *fresh* `CalcApp` fed
+    /// `CalcApp::load_keymap_setting`'s result through
+    /// `CalcApp::set_keymap` (exactly what every binary's own `main()`
+    /// does) starts in that keymap — never Excel's own default,
+    /// confirming this round-trips through a whole new `CalcApp`, not
+    /// just `keymap`'s own already-tested load/save pair.
+    #[test]
+    fn the_persisted_keymap_setting_selects_the_keymap_on_the_next_launch() {
+        let path = std::env::temp_dir().join(format!(
+            "quadracalc-keymap-restart-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        crate::keymap::save_keymap_setting(Some(&path), Keymap::Vim);
+
+        let mut app = CalcApp::new();
+        app.set_keymap(CalcApp::load_keymap_setting(Some(&path)));
+        let mut b = backend();
+        app.setup(&mut b);
+        assert_eq!(
+            app.view().keymap,
+            Keymap::Vim,
+            "the next launch should start in whatever keymap was persisted"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }
