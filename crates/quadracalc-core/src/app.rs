@@ -3741,7 +3741,9 @@ impl CalcApp {
             && !modifiers.shift
             && matches!(key, Key::Char('f' | 'F' | 'h' | 'H'))
         {
-            return Some(Action::OpenFind { replace: matches!(key, Key::Char('h' | 'H')) });
+            return Some(Action::OpenFind {
+                replace: matches!(key, Key::Char('h' | 'H')),
+            });
         }
         // Ctrl+Shift+P (Cmd+Shift+P on macOS), or a bare `:` on a
         // TUI-shaped backend, opens the palette — outside an active edit,
@@ -3804,7 +3806,9 @@ impl CalcApp {
             && (modifiers.ctrl || modifiers.cmd)
             && matches!(key, Key::Char('s') | Key::Char('S'))
         {
-            return Some(Action::Save { save_as: modifiers.shift });
+            return Some(Action::Save {
+                save_as: modifiers.shift,
+            });
         }
         // Ctrl+O (Cmd+O on macOS) opens — same "outside an active edit"
         // guard as Ctrl+S above.
@@ -3894,7 +3898,10 @@ impl CalcApp {
             if let Some(delta) = delta {
                 let inserted_end = self.point_mode.map(|p| p.inserted_end());
                 if point_mode::is_point_position(&edit.text, edit.cursor, true, inserted_end) {
-                    return Some(Action::PointAdvance { delta, extend: modifiers.shift });
+                    return Some(Action::PointAdvance {
+                        delta,
+                        extend: modifiers.shift,
+                    });
                 }
             }
         }
@@ -4048,7 +4055,11 @@ impl CalcApp {
                 // `Self::keymap` only returns this `Action` with
                 // `self.grid.editing` already `Some`, one call stack frame
                 // away from here.
-                let edit = self.grid.editing.clone().expect("keymap checked editing.is_some()");
+                let edit = self
+                    .grid
+                    .editing
+                    .clone()
+                    .expect("keymap checked editing.is_some()");
                 let anchor = self.grid.cursor;
                 let bounds = (self.grid.row_count, self.grid.col_count);
                 let (session, splice_at, text) = PointSession::advance(
