@@ -330,15 +330,16 @@ pub fn focus_stops(bar: &Toolbar) -> Vec<WidgetId> {
             _ => None,
         }
     }
-    bar.buttons
-        .iter()
-        .flat_map(|button| match button {
+    let mut stops = Vec::new();
+    for button in &bar.buttons {
+        match button {
             ToolbarButton::Group { items, .. } => {
-                Box::new(items.iter().filter_map(enabled_id)) as Box<dyn Iterator<Item = _>>
+                stops.extend(items.iter().filter_map(enabled_id));
             }
-            other => Box::new(enabled_id(other).into_iter()),
-        })
-        .collect()
+            other => stops.extend(enabled_id(other)),
+        }
+    }
+    stops
 }
 
 /// Mark `id` as `ToolbarButton::Action::is_active` wherever it lives in

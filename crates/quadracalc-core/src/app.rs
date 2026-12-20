@@ -1787,12 +1787,21 @@ impl CalcApp {
                     *stops.last().expect("checked non-empty above"),
                 ));
             }
-            // `id` is always one of `stops` here (either this frame's
-            // own `ribbon_focus`, or a previous `ToolbarHit::Button`
-            // click — both already enabled, see `handle`'s own ribbon
-            // click arm), so it's always safe to run directly with no
-            // `bar.buttons` lookup at all.
+            // `self.ribbon_focus` is carried over from whichever frame
+            // last set it, but `stops` is rebuilt fresh from this
+            // frame's `View` on every keystroke — so the button it
+            // names can have gone from enabled to disabled in between
+            // (by the very command it just ran, or by some other state
+            // change) while focus itself stays parked on it. `stops`
+            // only ever lists enabled buttons (`focus_stops`'s own
+            // doc/test), so checking membership here is the keyboard
+            // twin of the click path's `ToolbarHit::Button` guarantee
+            // (`handle`'s own ribbon click arm) — and of
+            // `disabled_ribbon_button_refuses_to_run` for clicks.
             Key::Named(NamedKey::Enter) | Key::Char(' ') => {
+                if !stops.contains(&id) {
+                    return Reaction::Continue;
+                }
                 return self.run_command_id(id.as_str(), backend);
             }
             _ => return Reaction::Continue,
@@ -6153,6 +6162,62 @@ mod tests {
         let reaction = app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
         assert_eq!(reaction, Reaction::Redraw);
         assert_eq!(app.ribbon_focus, None);
+    }
+
+    /// The keyboard twin of `disabled_ribbon_button_refuses_to_run`
+    /// (the click-path conformance scenario): `self.ribbon_focus` is
+    /// only ever updated by this frame's own navigation, so it can
+    /// still name a button that has since gone from enabled to
+    /// disabled — here forced directly, standing in for a state
+    /// change the focused button's own command caused, or any other
+    /// way the button under a parked focus can flip. Enter on a
+    /// `ribbon_focus` like that must not reach `run_command_id`:
+    /// "insert.equation" needs a `latex` param nothing here supplies,
+    /// so if it ran, `self.error` would end up `Some`.
+    #[test]
+    fn keyboard_enter_on_a_disabled_focused_button_does_not_run_it() {
+        let mut app = CalcApp::new();
+        let mut b = wide_backend();
+        app.setup(&mut b);
+        app.ribbon_active_tab = Some("Insert");
+        app.refresh(&mut b);
+
+        let tab = app
+            .view
+            .ribbon_tabs
+            .iter()
+            .find(|t| t.tab == "Insert")
+            .unwrap()
+            .clone();
+        let bar = ribbon::toolbar(&tab, false);
+        let equation_id = WidgetId::new("insert.equation");
+        assert!(
+            !ribbon::focus_stops(&bar).contains(&equation_id),
+            "insert.equation has no latex param supplied, so it should \
+             start out disabled and absent from focus_stops"
+        );
+
+        // Stands in for `self.ribbon_focus` surviving from an earlier
+        // frame in which this button was still enabled.
+        app.ribbon_focus = Some(RibbonFocus::Button(equation_id));
+
+        let reaction = app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(
+            reaction,
+            Reaction::Continue,
+            "Enter on a focused id that isn't in this frame's own \
+             focus_stops must be swallowed, not run"
+        );
+        assert_eq!(
+            app.error, None,
+            "insert.equation running would have set self.error, since \
+             it has no latex param to run with"
+        );
+        assert_eq!(
+            app.ribbon_focus,
+            Some(RibbonFocus::Button(equation_id)),
+            "the guard should leave ribbon_focus untouched"
+        );
     }
 
     /// `self.ribbon_focus` being `Some` must only claim the keys the
