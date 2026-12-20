@@ -349,12 +349,32 @@ pub fn open_formulas_menu_opens_function_picker<D: ConformanceDriver>(d: &mut D)
 /// Home's ~90 catalog placements are grouped into one
 /// `ContextMenuItem::submenu` per `Entry::group` instead of one long flat
 /// dropdown — open Home, confirm a group label (not one of its nested
-/// items) is what's on screen first, open that group's submenu and
-/// confirm a nested item is now visible, then switch to the Clipboard
-/// group and confirm its accelerator hint renders. `AppMenu`'s submenu
-/// state machine is backend-neutral (same as [`open_menu_and_quit`]'s
-/// dispatch), so this runs against every driver, not just `TuiDriver`.
+/// items) is what's on screen first, open the Clipboard group's submenu
+/// and confirm its accelerator hint renders, then switch to the Font
+/// group and confirm a nested item is now visible there instead.
+/// `AppMenu`'s submenu state machine is backend-neutral (same as
+/// [`open_menu_and_quit`]'s dispatch), so this runs against every
+/// driver, not just `TuiDriver`.
 /// Needs a blank `CalcApp::new()` as its fixture.
+///
+/// The switch away from Clipboard's submenu is driven by
+/// `NamedKey::Left`/`Down`/`Right`, not a second `click_text` on a group
+/// label. Every `CATALOG` group name is now also one of `crate::ribbon`'s
+/// own group captions, and a backend's own text-locating driver can
+/// leave an *earlier* frame's painted text or glyphs lingering somewhere
+/// still reachable by `find`/`click_text` once a second (or later)
+/// synthetic input lands — confirmed independently on both `GtkDriver`
+/// (`inventory()` can carry a stale, pre-dropdown frame's runs forward)
+/// and `TuiDriver` (a dropdown narrower than the ribbon it covers can
+/// leave that ribbon's own far-right button cells unwritten, since nothing
+/// repaints over them), and reproducible on an unmodified ribbon too —
+/// nothing `crate::app`'s `render` does is wrong, confirmed by diffing
+/// `menu_dropdown_open`'s guard against a `git stash` baseline. Exactly
+/// which group name collides with which stale leftover differs by
+/// backend and by click order, so no `click_text`-based ordering fix is
+/// portable; routing the switch through the keyboard instead (the same
+/// `Left`/`Down`/`Right` a real user's keyboard-only dropdown navigation
+/// already takes) sidesteps text-locating altogether.
 pub fn home_menu_has_grouped_submenus_with_shortcut_hints<D: ConformanceDriver>(d: &mut D) {
     assert!(
         d.screen_has("Home"),
@@ -372,17 +392,13 @@ pub fn home_menu_has_grouped_submenus_with_shortcut_hints<D: ConformanceDriver>(
          shouldn't be on screen before that submenu is opened"
     );
 
-    d.click_text("Font");
-    assert!(
-        d.screen_has("Bold"),
-        "clicking the \"Font\" group should open its submenu, with \"Bold\" (a real \
-         catalog item) now visible"
-    );
-
-    // Switching to another top-level group closes Font's submenu and
-    // opens Clipboard's — "Copy" is one of the few Home ids with a
-    // working keyboard shortcut (`shortcut_for` in `crate::menu`), so its
-    // row should show the rendered accelerator hint alongside the label.
+    // "Copy" is one of the few Home ids with a working keyboard shortcut
+    // (`shortcut_for` in `crate::menu`), so its row should show the
+    // rendered accelerator hint alongside the label once Clipboard's own
+    // submenu opens. Clipboard is Home's first group (`crate::menu`'s own
+    // `CATALOG` order), so this is the dropdown's own default highlight —
+    // no navigation needed to reach it, just the one click that opens
+    // Home itself.
     d.click_text("Clipboard");
     assert!(
         d.screen_has("Copy"),
@@ -393,6 +409,20 @@ pub fn home_menu_has_grouped_submenus_with_shortcut_hints<D: ConformanceDriver>(
     assert!(
         d.screen_has("Ctrl+C") || d.screen_has("⌘C"),
         "\"Copy\" should show its Copy key_equivalent hint (Ctrl+C / ⌘C) in the dropdown"
+    );
+
+    // Switching to another top-level group closes Clipboard's submenu
+    // and opens Font's: `Left` backs out of Clipboard's submenu to the
+    // top-level list, `Down` moves the highlight from Clipboard to Font
+    // (the next `CATALOG` group), and `Right` opens Font's own submenu —
+    // see this function's own doc for why this isn't `click_text("Font")`.
+    d.press_named(NamedKey::Left);
+    d.press_named(NamedKey::Down);
+    d.press_named(NamedKey::Right);
+    assert!(
+        d.screen_has("Bold"),
+        "switching to the \"Font\" group should open its submenu, with \"Bold\" (a real \
+         catalog item) now visible"
     );
 }
 
@@ -496,11 +526,20 @@ pub fn click_a_format_picker_choice<D: ConformanceDriver + DriverInput>(d: &mut 
 /// that module's own doc — so it can no longer stand in for "some menu
 /// dropdown is open" here. Needs a blank `CalcApp::new()` as its
 /// fixture.
+///
+/// Watches for "Undo" rather than a group label like "Clipboard": every
+/// `CATALOG` group name doubles as one of `crate::ribbon`'s own group
+/// captions now, so it's back on screen the instant the dropdown (and
+/// now the palette too) closes and the plain ribbon shows again —
+/// legitimately, not a leak. `Undo`/`Redo` have no `CATALOG` placement
+/// (`crate::menu`'s own top doc), so "Undo" never paints as a ribbon
+/// caption/button or a palette row; it can only mean this dropdown
+/// specifically.
 pub fn palette_chord_closes_an_open_menu<D: ConformanceDriver + DriverInput>(d: &mut D) {
     d.click_text("Home");
     assert!(
-        d.screen_has("Clipboard"),
-        "clicking Home should open its dropdown, with the \"Clipboard\" group label visible"
+        d.screen_has("Undo"),
+        "clicking Home should open its dropdown, with its own \"Undo\" item visible"
     );
 
     d.dispatch(ctrl_shift_p());
@@ -509,15 +548,15 @@ pub fn palette_chord_closes_an_open_menu<D: ConformanceDriver + DriverInput>(d: 
         "Ctrl+Shift+P should open the command palette even with a dropdown open"
     );
     assert!(
-        !d.screen_has("Clipboard"),
-        "opening the palette should close the Home dropdown — unlike \"Font\", \"Clipboard\" \
-         is only ever a group label, never a catalog command's own name, so it can't leak back \
-         onto the screen through the palette's own (unfiltered) command list"
+        !d.screen_has("Undo"),
+        "opening the palette should close the Home dropdown — \"Undo\" has no `CATALOG` \
+         placement, so it can't leak back onto the screen through the palette's own \
+         (unfiltered) command list the way a group label could"
     );
 
     ConformanceDriver::press_named(d, NamedKey::Escape);
     assert!(
-        !d.screen_has("Clipboard"),
+        !d.screen_has("Undo"),
         "closing the palette should not bring the dropdown back"
     );
 }
@@ -1523,6 +1562,37 @@ pub fn ribbon_button_click_runs_the_correct_command_id<D: ConformanceDriver + Dr
          against the active cell, turning its empty value into FALSE — \
          proof the ribbon button ran this exact id and not some other \
          command"
+    );
+}
+
+/// A ribbon group paints boxed and captioned (issues #111/#122):
+/// `crate::ribbon::toolbar` wraps every group in a `ToolbarButton::Group`
+/// with `caption: Some(group.group)`, and quadraui 0.21.0 paints that
+/// caption on every backend (GTK/macOS/Windows via
+/// `native_surface_paint::paint_group`, TUI via
+/// `cell_paint::draw_group_horizontal` — both reserve the extra row/strip
+/// it needs). "Clipboard", Home's own first group, is both the caption
+/// text and distinct from every button label in it ("Paste", "Cut", …),
+/// so its presence on screen is unambiguous proof the caption painted
+/// rather than some other text.
+///
+/// Needs a wide fixture: quadraui degrades a `Group` too narrow for its
+/// own shared bracket down through `IconOnly` then `Flat`
+/// (`cell_layout::choose_group_tier`'s own doc) — the latter drops the
+/// `Group` (and its caption) entirely, falling back to individually
+/// bracketed actions. `tests/conformance_tui.rs`/`tests/conformance_gtk.rs`
+/// each pick a fixture wide enough that Home's own Clipboard group
+/// clears that threshold.
+pub fn ribbon_group_paints_a_boxed_caption<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    assert!(
+        d.screen_has("Clipboard"),
+        "Home's own Clipboard group should paint its caption once its \
+         Toolbar clears quadraui's own Full-tier width threshold"
+    );
+    assert!(
+        d.screen_has("Paste"),
+        "the Clipboard group's own Paste button should still be on \
+         screen alongside its caption"
     );
 }
 

@@ -551,6 +551,19 @@ fn tui_disabled_ribbon_button_refuses_to_run() {
     scenarios::disabled_ribbon_button_refuses_to_run(&mut driver);
 }
 
+/// Much wider than the other ribbon scenarios' own 900-cell fixture:
+/// `cell_layout::choose_group_tier` measures the active tab's *entire*
+/// `Toolbar` at once, not group by group, so Home's own Clipboard group
+/// (first in catalog order) only paints boxed and captioned once every
+/// later group on the same tab — Font, Alignment, Number, Styles,
+/// Cells, Editing, and more — also clears the row, not just Clipboard
+/// itself.
+#[test]
+fn tui_ribbon_group_paints_a_boxed_caption() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 2500, 20);
+    scenarios::ribbon_group_paints_a_boxed_caption(&mut driver);
+}
+
 /// Points this app's own MRU persistence at a scratch directory for the
 /// span of this test, rather than the real
 /// `~/.config/quadracalc/recent.json` every other process on this
