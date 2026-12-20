@@ -368,9 +368,9 @@ pub fn open_formulas_menu_opens_function_picker<D: ConformanceDriver>(d: &mut D)
 /// and `TuiDriver` (a dropdown narrower than the ribbon it covers can
 /// leave that ribbon's own far-right button cells unwritten, since nothing
 /// repaints over them), and reproducible on an unmodified ribbon too —
-/// nothing `crate::app`'s `render` does is wrong, confirmed by diffing
-/// `menu_dropdown_open`'s guard against a `git stash` baseline. Exactly
-/// which group name collides with which stale leftover differs by
+/// nothing `crate::app`'s `render` or `menu_dropdown_open`'s guard does
+/// is wrong. Exactly which group name collides with which stale leftover
+/// differs by
 /// backend and by click order, so no `click_text`-based ordering fix is
 /// portable; routing the switch through the keyboard instead (the same
 /// `Left`/`Down`/`Right` a real user's keyboard-only dropdown navigation
