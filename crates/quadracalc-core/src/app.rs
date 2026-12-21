@@ -4019,18 +4019,32 @@ impl CalcApp {
     /// `:map`/`:unmap`'s whole point is a table that "works in both the
     /// Excel and vim keymaps" (issue #140), so this never consults
     /// `self.keymap` at all, only `self.mode`/the current selection.
-    /// Editing a cell or the formula bar is `MapMode::Insert`; the find
-    /// panel having the keyboard is `MapMode::Command` (vim's own `/`
-    /// search, which `Mode::Find` already covers — see `Mode::badge`'s
-    /// own doc); a multi-cell selection is `MapMode::Visual`; anything
-    /// else is `MapMode::Normal`. [`MapMode::Any`] is never returned
-    /// here — it's [`MappingTable::resolve`]'s own job to also match an
+    /// Editing a cell or the formula bar is `MapMode::Insert`; vim's `:`
+    /// command line being open or the find panel having the keyboard is
+    /// `MapMode::Command` (vim's own `/` search, which `Mode::Find`
+    /// already covers — see `Mode::badge`'s own doc); vim mid-sequence
+    /// on a count/register/mark/find/operator prefix
+    /// (`VimState::has_pending_prefix`) is also `MapMode::Command`, so
+    /// a normal-mode mapping never swallows the argument half of one of
+    /// those (`ma`, `"ap`, `fx`, `dw`, …) — vim itself never applies a
+    /// normal-mode mapping there either, reserving a distinct `omap`
+    /// for operator-pending instead; a multi-cell selection is
+    /// `MapMode::Visual`; anything else is `MapMode::Normal`.
+    /// [`MapMode::Any`] is never returned here — it's
+    /// [`MappingTable::resolve`]'s own job to also match an
     /// `Any`-scoped mapping regardless of which of the four this
     /// reports.
+    ///
+    /// Checking [`VimState::cmdline_open`] here (rather than leaving
+    /// the command line to read as `Normal`/`Visual`) matters even
+    /// though `:map`/`:unmap` apply in both keymaps: without it, a
+    /// normal-mode mapping can eat a key the user is typing into the
+    /// `:` line — including every key of the `:unmap` meant to remove
+    /// that very mapping, leaving it stuck (issue #140's review).
     fn active_map_mode(&self) -> MapMode {
         if self.grid.editing.is_some() || self.formula_focused {
             MapMode::Insert
-        } else if self.find.is_some() {
+        } else if self.find.is_some() || self.vim.cmdline_open() || self.vim.has_pending_prefix() {
             MapMode::Command
         } else if self.selection_is_range() {
             MapMode::Visual
@@ -9248,5 +9262,40 @@ mod tests {
             Keymap::Vim,
             "jk never completed, so keymap.toggle should never have run"
         );
+    }
+
+    /// `Self::active_map_mode` reports `MapMode::Command` while vim's
+    /// `:` command line is open (`VimState::cmdline_open`), so a
+    /// Normal-mode mapping whose lhs happens to be a prefix of what the
+    /// user types there — including the very `:unmap` meant to remove
+    /// that mapping — lands as plain text in the command line instead
+    /// of firing. Review finding on issue #140: without this, `jk`
+    /// typed after a bare `:` would complete the chord below and run
+    /// `keymap.toggle` instead of ever reaching the command line.
+    #[test]
+    fn a_normal_mapping_does_not_fire_inside_the_command_line() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n jk :keymap.toggle");
+        assert!(app.error.is_none(), "{:?}", app.error);
+
+        vim_keys(&mut app, &mut b, ":jk");
+        assert_eq!(
+            app.vim.pending_display(),
+            ":jk",
+            "jk should have landed as plain text in the command line"
+        );
+        assert_eq!(
+            app.keymap,
+            Keymap::Vim,
+            "keymap.toggle must not fire while the command line is open"
+        );
+
+        // `:unmap` itself must be typeable despite the `n`-mode `jk`
+        // mapping still being registered — the exact scenario the
+        // review flagged.
+        app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
+        vim_ex(&mut app, &mut b, "unmap n jk");
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.mappings.lines().is_empty());
     }
 }
