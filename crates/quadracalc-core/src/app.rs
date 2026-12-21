@@ -4408,7 +4408,11 @@ impl CalcApp {
             return;
         };
         let delta = count as f64;
-        let next = if negative { value - delta } else { value + delta };
+        let next = if negative {
+            value - delta
+        } else {
+            value + delta
+        };
         if let Err(e) = self.set_cell(&a1, &vim_format_number(next)) {
             self.error = Some(e.to_string());
             return;
@@ -4431,7 +4435,12 @@ impl CalcApp {
                 count,
                 register,
             } => {
-                self.vim_delete_lines(axis, count_override.unwrap_or(count), Some(register), backend);
+                self.vim_delete_lines(
+                    axis,
+                    count_override.unwrap_or(count),
+                    Some(register),
+                    backend,
+                );
             }
             LastChange::PasteAfter { register } => self.vim_paste(Some(register), true, backend),
             LastChange::PasteBefore { register } => self.vim_paste(Some(register), false, backend),

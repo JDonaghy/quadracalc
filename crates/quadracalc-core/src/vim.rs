@@ -206,7 +206,9 @@ pub(crate) enum VimCommand {
     /// `x`: clear `count` cells rightward from the cursor — the same
     /// "delete `count` characters under and after the cursor" vim's own
     /// `x` does, just over cells instead of characters.
-    ClearCells { count: Option<usize> },
+    ClearCells {
+        count: Option<usize>,
+    },
     /// `dd`/`dc`: delete `count` lines along `axis`, shifting whatever
     /// comes after them back to close the gap — this app's own
     /// decision for what `dd` means (see the module doc): a structural
@@ -218,12 +220,19 @@ pub(crate) enum VimCommand {
         register: Option<char>,
     },
     /// `yy`: yank `count` rows into a register, left untouched.
-    YankRows { count: Option<usize>, register: Option<char> },
+    YankRows {
+        count: Option<usize>,
+        register: Option<char>,
+    },
     /// `p`: put the last yank/delete after the cursor — below it for a
     /// row register, right of it for a column one.
-    PasteAfter { register: Option<char> },
+    PasteAfter {
+        register: Option<char>,
+    },
     /// `P`: put it before the cursor instead.
-    PasteBefore { register: Option<char> },
+    PasteBefore {
+        register: Option<char>,
+    },
     /// `c`: clear the cursor cell and open it for editing. This grid has
     /// no word/line granularity below "one cell" for `c` to target, so
     /// unlike text vim's `cw`/`cc`/… there is only this one form.
@@ -238,19 +247,28 @@ pub(crate) enum VimCommand {
     Redo,
     /// `Ctrl-a`: add `count` (default 1) to the cursor cell's numeric
     /// value.
-    Increment { count: Option<usize> },
+    Increment {
+        count: Option<usize>,
+    },
     /// `Ctrl-x`: subtract it instead.
-    Decrement { count: Option<usize> },
+    Decrement {
+        count: Option<usize>,
+    },
     /// `.`: repeat the last change, substituting `count` for its own
     /// when one was typed before the `.`.
-    RepeatChange { count: Option<usize> },
+    RepeatChange {
+        count: Option<usize>,
+    },
     /// `q` + a register letter starts recording into it; a bare `q`
     /// while already recording stops.
     StartMacro(char),
     StopMacro,
     /// `@` + a register letter plays it back `count` times (default 1);
     /// `@@` repeats whichever register last played.
-    PlayMacro { register: char, count: Option<usize> },
+    PlayMacro {
+        register: char,
+        count: Option<usize>,
+    },
     /// The key was vim's, but only changed pending state (a count digit,
     /// a `g` prefix, command-line typing) or was deliberately swallowed
     /// (an unmapped letter must not start a cell edit in normal mode).
@@ -302,22 +320,33 @@ pub(crate) const DEFAULT_REGISTER: char = '"';
 /// rule: `.` only ever repeats a change, never a yank).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum LastChange {
-    ClearCells { count: usize },
+    ClearCells {
+        count: usize,
+    },
     DeleteLines {
         axis: Axis,
         count: usize,
         register: char,
     },
-    PasteAfter { register: char },
-    PasteBefore { register: char },
+    PasteAfter {
+        register: char,
+    },
+    PasteBefore {
+        register: char,
+    },
     /// `c`'s typed replacement text, captured once the edit it opened
     /// commits.
-    ChangeCell { text: String },
+    ChangeCell {
+        text: String,
+    },
     InsertRowBelow,
     InsertRowAbove,
     /// `Ctrl-a`/`Ctrl-x`: `negative` is `Ctrl-x`'s own sign, kept
     /// separate from `count` so `3.` after a `Ctrl-x` still subtracts.
-    Bump { negative: bool, count: usize },
+    Bump {
+        negative: bool,
+        count: usize,
+    },
 }
 
 /// The first half of a two-key command, waiting for its second key.
@@ -749,7 +778,10 @@ impl VimState {
                 return match reg {
                     Some(reg) => {
                         self.last_macro = Some(reg);
-                        VimCommand::PlayMacro { register: reg, count }
+                        VimCommand::PlayMacro {
+                            register: reg,
+                            count,
+                        }
                     }
                     None => VimCommand::Pending,
                 };
@@ -1671,10 +1703,7 @@ mod tests {
         assert_eq!(last(&mut s, "o"), VimCommand::InsertRowBelow);
         assert_eq!(last(&mut s, "O"), VimCommand::InsertRowAbove);
         assert_eq!(last(&mut s, "u"), VimCommand::Undo);
-        assert_eq!(
-            s.feed(&Key::Char('r'), &ctrl()),
-            Some(VimCommand::Redo)
-        );
+        assert_eq!(s.feed(&Key::Char('r'), &ctrl()), Some(VimCommand::Redo));
         assert_eq!(
             s.feed(&Key::Char('a'), &ctrl()),
             Some(VimCommand::Increment { count: None })

@@ -592,3 +592,19 @@ fn tui_vim_counts_and_command_line_goto() {
     let mut driver = TuiDriver::new(app, 80, 20);
     scenarios::vim_counts_and_command_line_goto(&mut driver);
 }
+
+#[test]
+fn tui_vim_operators_clear_delete_and_paste() {
+    let mut app = CalcApp::with_sample().unwrap();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = TuiDriver::new(app, 80, 24);
+    scenarios::vim_operators_clear_delete_and_paste(&mut driver);
+}
+
+#[test]
+fn tui_vim_macro_records_and_replays() {
+    let mut app = CalcApp::with_sample().unwrap();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = TuiDriver::new(app, 80, 24);
+    scenarios::vim_macro_records_and_replays(&mut driver);
+}
