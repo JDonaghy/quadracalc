@@ -232,6 +232,13 @@ pub struct CalcApp {
     /// through another one) stops here instead of overflowing the
     /// stack.
     vim_macro_depth: usize,
+    /// `@`'s own total-work guard, set once per top-level `@` and
+    /// decremented on every key any depth of that replay dispatches —
+    /// unlike `vim_macro_depth`, this bounds the branching a
+    /// self-recursive macro (`qa@a@aq` doubles its own work every
+    /// level) can do before `Self::vim_play_macro` gives up, not just
+    /// how deep it can nest.
+    vim_macro_keys_left: usize,
     /// Which ribbon tab's `Toolbar` `render` paints below the tab strip
     /// — `None` until the user clicks a different tab, same shape as
     /// `ribbon_visible`. `Self::resolved_ribbon_active_tab` is the one
@@ -577,6 +584,7 @@ impl CalcApp {
             vim: VimState::default(),
             vim_pending_change: false,
             vim_macro_depth: 0,
+            vim_macro_keys_left: 0,
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
             ribbon_focus: None,
@@ -2782,8 +2790,12 @@ impl AppLogic for CalcApp {
         // is_none()` guard), so this is the only place that sees them
         // uniformly. `record_key` is a no-op unless `q` is actually
         // recording, so this costs nothing the rest of the time.
+        // `vim_macro_depth > 0` means these keys are themselves a `@`
+        // replay, not something the user typed — recording them too
+        // would double them up the next time this same recording plays.
         if let UiEvent::KeyPressed { key, modifiers, .. } = &event
             && self.grid.editing.is_some()
+            && self.vim_macro_depth == 0
         {
             self.vim.record_key(key.clone(), *modifiers);
         }
@@ -3894,7 +3906,10 @@ impl CalcApp {
         // `VimState::record_key`'s own doc.
         let was_recording = self.vim.is_recording();
         let command = self.vim.feed(key, modifiers);
-        if was_recording && !matches!(command, Some(VimCommand::StopMacro)) {
+        if was_recording
+            && !matches!(command, Some(VimCommand::StopMacro))
+            && self.vim_macro_depth == 0
+        {
             self.vim.record_key(key.clone(), *modifiers);
         }
         let command = command?;
@@ -4186,7 +4201,36 @@ impl CalcApp {
             .into_iter()
             .map(|row| row.as_array().cloned().unwrap_or_default())
             .collect();
-        self.vim.set_register(reg, RegisterSnapshot { axis, rows });
+        // `sheet.read` cuts a whole-row/whole-column `range` down to the
+        // sheet's used range (gridcraft's `cmd/inspect.rs`), so the
+        // `"range"` it hands back — not the `range` string above, which
+        // is what we *asked* for — is where `rows` actually starts. Use
+        // that to offset the capture from `bounds`'s own top-left,
+        // instead of assuming `rows` starts at row 1 / column A.
+        let got_start = value
+            .get("range")
+            .and_then(Value::as_str)
+            .and_then(|a1| Address::parse(a1.split(':').next().unwrap_or(a1)));
+        let offset = match got_start {
+            Some(a) => (
+                (a.row as usize).saturating_sub(top),
+                (a.col as usize).saturating_sub(left),
+            ),
+            None => (0, 0),
+        };
+        let line_count = match axis {
+            Axis::Rows => bottom - top + 1,
+            Axis::Cols => right - left + 1,
+        };
+        self.vim.set_register(
+            reg,
+            RegisterSnapshot {
+                axis,
+                rows,
+                line_count,
+                offset,
+            },
+        );
         if reg == vim::DEFAULT_REGISTER {
             let result = self.execute("edit.copy", json!({ "range": range }))?;
             if let Some(text) = result.get("text").and_then(Value::as_str)
@@ -4284,7 +4328,7 @@ impl CalcApp {
             self.error = Some(format!("Register \"{reg} is empty"));
             return;
         };
-        let count = snapshot.line_count().max(1);
+        let count = snapshot.line_count.max(1);
         let (orig_row, orig_col) = self.grid.cursor;
         let (row0, col0) = match snapshot.axis {
             Axis::Rows => (if after { orig_row + 1 } else { orig_row }, 0),
@@ -4307,12 +4351,12 @@ impl CalcApp {
                 json!({ "at": at, "shift": shift }),
             ) {
                 Err(e) if e.to_string().contains("the clipboard is empty") => {
-                    self.vim_paste_from_snapshot(&snapshot, &at, row0, col0, count)
+                    self.vim_paste_from_snapshot(&snapshot, row0, col0, count)
                 }
                 other => other,
             }
         } else {
-            self.vim_paste_from_snapshot(&snapshot, &at, row0, col0, count)
+            self.vim_paste_from_snapshot(&snapshot, row0, col0, count)
         };
         if let Err(e) = result {
             self.error = Some(e.to_string());
@@ -4331,10 +4375,16 @@ impl CalcApp {
     /// with its captured formulas/values as-is, through the engine's
     /// own `range.setValues` — no relative-reference adjustment, since
     /// there is no live clipboard behind this register to adjust from.
+    ///
+    /// `snapshot.rows` can start partway into the `count` inserted
+    /// lines, and short of filling all of them, whenever the original
+    /// capture's `sheet.read` clipped to the sheet's used range
+    /// (`snapshot.offset`'s own doc) — so the write lands at
+    /// `(row0, col0) + snapshot.offset`, sized to `rows`' own
+    /// dimensions, not at `(row0, col0)` itself sized to `count`.
     fn vim_paste_from_snapshot(
         &mut self,
         snapshot: &RegisterSnapshot,
-        at: &str,
         row0: usize,
         col0: usize,
         count: usize,
@@ -4356,11 +4406,25 @@ impl CalcApp {
             ),
         };
         insert.and_then(|_| {
-            let height = snapshot.rows.len().max(1);
-            let width = snapshot.rows.first().map_or(1, Vec::len).max(1);
+            if snapshot.rows.is_empty() || snapshot.rows.iter().all(Vec::is_empty) {
+                // Nothing real was captured (every deleted/yanked line
+                // was outside the used range) — the blank lines just
+                // inserted are already the right restore.
+                return Ok(json!({}));
+            }
+            let height = snapshot.rows.len();
+            let width = snapshot.rows.first().map_or(0, Vec::len);
+            let (row_off, col_off) = snapshot.offset;
+            let dest_row0 = row0 + row_off;
+            let dest_col0 = col0 + col_off;
             let dest = format!(
-                "{at}:{}",
-                Address::new((row0 + height - 1) as u32, (col0 + width - 1) as u32).a1()
+                "{}:{}",
+                Address::new(dest_row0 as u32, dest_col0 as u32).a1(),
+                Address::new(
+                    (dest_row0 + height - 1) as u32,
+                    (dest_col0 + width - 1) as u32
+                )
+                .a1()
             );
             self.execute(
                 "range.setValues",
@@ -4487,10 +4551,14 @@ impl CalcApp {
     /// recorded cell edit (`c<text><Enter>`) replays through the normal
     /// edit keypath instead of being silently dropped (`VimState::
     /// record_key` is what captured those keystrokes in the first
-    /// place; see `crate::vim`'s module doc). `vim_macro_depth` caps
-    /// recursion for a macro that plays itself.
+    /// place; see `crate::vim`'s module doc). `vim_macro_depth` caps how
+    /// deep a macro that plays itself can nest; `vim_macro_keys_left`
+    /// caps the total keys it can dispatch across that whole nested
+    /// replay — depth alone doesn't stop a macro like `qa@a@aq`, which
+    /// nests only 100 deep but does `2^100` keys of work getting there.
     fn vim_play_macro(&mut self, reg: char, count: usize, backend: &mut dyn Backend) {
         const MAX_MACRO_DEPTH: usize = 100;
+        const MAX_TOTAL_KEYS: usize = 100_000;
         if self.vim_macro_depth >= MAX_MACRO_DEPTH {
             self.error = Some("Macro recursion limit reached".to_string());
             return;
@@ -4499,9 +4567,17 @@ impl CalcApp {
             self.error = Some(format!("Register \"{reg} has no recorded macro"));
             return;
         };
+        if self.vim_macro_depth == 0 {
+            self.vim_macro_keys_left = MAX_TOTAL_KEYS;
+        }
         self.vim_macro_depth += 1;
-        for _ in 0..count {
+        'replay: for _ in 0..count {
             for (key, modifiers) in &keys {
+                if self.vim_macro_keys_left == 0 {
+                    self.error = Some("Macro replay did too much work; aborted".to_string());
+                    break 'replay;
+                }
+                self.vim_macro_keys_left -= 1;
                 self.handle(
                     UiEvent::KeyPressed {
                         key: key.clone(),
@@ -7697,6 +7773,66 @@ mod tests {
             "=A1",
             "a named register's paste keeps the formula exactly as captured"
         );
+    }
+
+    /// A register's capture/paste still has to work when the sheet's
+    /// used range doesn't start at A1 — `sheet.read` clips a whole-row
+    /// request down to the used range (gridcraft's `cmd/inspect.rs`),
+    /// so a naive capture lands its data at the wrong column on paste.
+    /// Data starting at column B, not A, is exactly the shape the
+    /// review that drove this test found broken.
+    #[test]
+    fn vim_named_register_paste_lands_at_the_used_ranges_own_column() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        for (cell, input) in [("B2", "b2"), ("C2", "c2"), ("D2", "d2")] {
+            app.set_cell(cell, input).unwrap();
+        }
+        app.go_to_cell((1, 1), &b); // B2
+        vim_keys(&mut app, &mut b, "\"ayy");
+        app.go_to_cell((5, 0), &b); // A6, well below the data
+        vim_keys(&mut app, &mut b, "\"ap");
+        assert_eq!(
+            app.cell_input("A7"),
+            "",
+            "the pasted row must not spill into column A, which the \
+             capture never actually read"
+        );
+        assert_eq!(app.cell_input("B7"), "b2");
+        assert_eq!(app.cell_input("C7"), "c2");
+        assert_eq!(app.cell_input("D7"), "d2");
+    }
+
+    /// `3dd` deletes — and so must restore — exactly 3 rows even when
+    /// the used range only covers the first of them, which clips
+    /// `sheet.read`'s own `values` down to a single captured line. The
+    /// restore's own row count has to come from the request `3dd` made,
+    /// not from how many of those lines `sheet.read` handed back.
+    #[test]
+    fn vim_delete_lines_pastes_back_the_full_count_past_the_used_range() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        app.set_cell("B2", "orig").unwrap();
+        app.go_to_cell((1, 1), &b); // B2; only row 2 is in the used range
+        vim_keys(&mut app, &mut b, "3dd");
+        assert_eq!(app.cell_input("B2"), "", "the 3 rows should be gone");
+        // A marker placed only now, after the capture, so it plays no
+        // part in what `sheet.read` considered the used range at
+        // capture time — it exists purely to measure how many rows `p`
+        // actually inserts below the cursor.
+        app.set_cell("A20", "marker").unwrap();
+        vim_keys(&mut app, &mut b, "p");
+        assert_eq!(
+            app.cell_input("A23"),
+            "marker",
+            "p must insert all 3 captured rows, pushing the marker down \
+             by 3, not by however many of them had real data"
+        );
+        assert_eq!(app.cell_input("A20"), "");
     }
 
     /// `c` clears the cursor cell and opens it for editing; committing
