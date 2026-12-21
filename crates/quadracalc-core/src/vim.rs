@@ -622,6 +622,33 @@ impl VimState {
         self.recording.is_some()
     }
 
+    /// Whether the `:` command line is open and reading keys. While
+    /// this is true, [`Self::feed`] routes every key straight to
+    /// [`Self::feed_cmdline`] before any of the normal/visual dispatch
+    /// below it runs — so a caller resolving `MapMode` (`CalcApp::
+    /// active_map_mode`) needs this to report [`crate::user_keymaps::
+    /// MapMode::Command`] instead of Normal/Visual, the same mode vim
+    /// itself reserves for the command line. Otherwise a normal-mode
+    /// mapping can swallow a key the user is trying to type into the
+    /// ex line (issue #140's review) — including, worst case, every
+    /// key of the very `:unmap` meant to remove that mapping.
+    pub(crate) fn cmdline_open(&self) -> bool {
+        self.cmdline.is_some()
+    }
+
+    /// Whether vim is mid-sequence waiting for more keys before it can
+    /// dispatch anything: a count prefix, `"`/register, `m`/mark,
+    /// `'`/go-to-mark, `f`/`F`/find, or an operator (`d`/`y`) waiting on
+    /// its motion. Vim itself never applies a normal-mode mapping to
+    /// the argument of one of these (the register letter, mark letter,
+    /// find target, or operator's motion) — it has a distinct `omap`
+    /// for operator-pending instead. `CalcApp::active_map_mode` treats
+    /// any of these as "not Normal" so `:map n a …` doesn't also break
+    /// `ma`, `"ap`, `fx`, `dw`, and so on.
+    pub(crate) fn has_pending_prefix(&self) -> bool {
+        self.count.is_some() || self.prefix != Prefix::None
+    }
+
     /// Append one keystroke to the in-progress recording. A no-op when
     /// nothing is recording, so callers can call this unconditionally on
     /// every keystroke `CalcApp::handle` sees — including the ones a
