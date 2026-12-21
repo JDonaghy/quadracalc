@@ -4267,14 +4267,17 @@ impl CalcApp {
     /// `p`/`P`: put register `register` (or the unnamed one)'s last
     /// yank/delete after (`after`) or before the cursor. A row register
     /// inserts blank rows and fills them; a column one does the same
-    /// across columns. The unnamed register's fill goes through the
-    /// engine's own `edit.paste` with no `text` of its own, landing on
-    /// whatever `edit.copy` armed its internal clipboard with — the
-    /// same path `clipboard::paste_from_system`'s own fallback takes —
-    /// so a formula's relative references shift the way Excel-mode
-    /// Ctrl+V's does; a named register's fill writes its captured
-    /// formulas back verbatim through `range.setValues` instead (see
-    /// `crate::vim`'s module doc for why).
+    /// across columns. When the unnamed register's capture is still the
+    /// thing the engine's own internal clipboard holds (a plain `yy`,
+    /// with no structural edit in between), the fill goes through
+    /// `home.insertCopiedCells` so a formula's relative references
+    /// shift the way Excel-mode Ctrl+V's does; otherwise — a named
+    /// register, or an unnamed one whose `dd`/`dc` already ran a
+    /// structural delete and so cancelled that clipboard (see
+    /// `cancel_copy_mode` in the engine's own `sheet.rs`) — the fill
+    /// writes the captured formulas back verbatim through
+    /// `range.setValues` instead, which also happens to match Excel's
+    /// own cut-paste semantics (see `crate::vim`'s module doc for why).
     fn vim_paste(&mut self, register: Option<char>, after: bool, backend: &mut dyn Backend) {
         let reg = register.unwrap_or(vim::DEFAULT_REGISTER);
         let Some(snapshot) = self.vim.register(reg).cloned() else {
@@ -4291,47 +4294,25 @@ impl CalcApp {
         // The unnamed register's own insert-and-fill is one atomic
         // engine command, not "insert blank lines, then paste over
         // them" (`home.insertRows`/`Cols` would otherwise cancel the
-        // engine's own clipboard the moment it runs — see `sheet.rs`'s
-        // own `cancel_copy_mode`, which every structural insert calls —
-        // leaving nothing left for the paste half to read).
+        // engine's own clipboard the moment it runs), so try it first;
+        // if the clipboard it needs is already gone, fall back to the
+        // snapshot below instead of surfacing that as an error.
         let result = if reg == vim::DEFAULT_REGISTER {
             let shift = match snapshot.axis {
                 Axis::Rows => "down",
                 Axis::Cols => "right",
             };
-            self.execute(
+            match self.execute(
                 "home.insertCopiedCells",
                 json!({ "at": at, "shift": shift }),
-            )
+            ) {
+                Err(e) if e.to_string().contains("the clipboard is empty") => {
+                    self.vim_paste_from_snapshot(&snapshot, &at, row0, col0, count)
+                }
+                other => other,
+            }
         } else {
-            let insert = match snapshot.axis {
-                Axis::Rows => self.execute(
-                    "home.insertRows",
-                    json!({ "rows": format!("{}:{}", row0 + 1, row0 + count) }),
-                ),
-                Axis::Cols => self.execute(
-                    "home.insertColumns",
-                    json!({
-                        "cols": format!(
-                            "{}:{}",
-                            column_label(col0 as u32),
-                            column_label((col0 + count - 1) as u32)
-                        )
-                    }),
-                ),
-            };
-            insert.and_then(|_| {
-                let height = snapshot.rows.len().max(1);
-                let width = snapshot.rows.first().map_or(1, Vec::len).max(1);
-                let dest = format!(
-                    "{at}:{}",
-                    Address::new((row0 + height - 1) as u32, (col0 + width - 1) as u32).a1()
-                );
-                self.execute(
-                    "range.setValues",
-                    json!({ "range": dest, "values": snapshot.rows, "parse": false }),
-                )
-            })
+            self.vim_paste_from_snapshot(&snapshot, &at, row0, col0, count)
         };
         if let Err(e) = result {
             self.error = Some(e.to_string());
@@ -4343,6 +4324,49 @@ impl CalcApp {
         } else {
             LastChange::PasteBefore { register: reg }
         });
+    }
+
+    /// The verbatim half of `Self::vim_paste`: insert `count` blank
+    /// lines along `snapshot`'s axis at `(row0, col0)` and fill them
+    /// with its captured formulas/values as-is, through the engine's
+    /// own `range.setValues` — no relative-reference adjustment, since
+    /// there is no live clipboard behind this register to adjust from.
+    fn vim_paste_from_snapshot(
+        &mut self,
+        snapshot: &RegisterSnapshot,
+        at: &str,
+        row0: usize,
+        col0: usize,
+        count: usize,
+    ) -> anyhow::Result<Value> {
+        let insert = match snapshot.axis {
+            Axis::Rows => self.execute(
+                "home.insertRows",
+                json!({ "rows": format!("{}:{}", row0 + 1, row0 + count) }),
+            ),
+            Axis::Cols => self.execute(
+                "home.insertColumns",
+                json!({
+                    "cols": format!(
+                        "{}:{}",
+                        column_label(col0 as u32),
+                        column_label((col0 + count - 1) as u32)
+                    )
+                }),
+            ),
+        };
+        insert.and_then(|_| {
+            let height = snapshot.rows.len().max(1);
+            let width = snapshot.rows.first().map_or(1, Vec::len).max(1);
+            let dest = format!(
+                "{at}:{}",
+                Address::new((row0 + height - 1) as u32, (col0 + width - 1) as u32).a1()
+            );
+            self.execute(
+                "range.setValues",
+                json!({ "range": dest, "values": snapshot.rows.clone(), "parse": false }),
+            )
+        })
     }
 
     /// `c`: clear the cursor cell and open it for editing. The typed
@@ -7617,6 +7641,27 @@ mod tests {
             app.cell_input("A1"),
             "Cost",
             "column B should have shifted left into A"
+        );
+    }
+
+    /// `dc`'s own deleted column lands in a register exactly like
+    /// `dd`'s row does, so `p` can paste a column back — the
+    /// `Axis::Cols` half of `Self::vim_paste`, not just `Axis::Rows`.
+    #[test]
+    fn vim_dc_and_p_paste_a_column_back() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "dc");
+        assert_eq!(app.cell_input("A1"), "Cost");
+        vim_keys(&mut app, &mut b, "p");
+        assert_eq!(
+            app.cell_input("B1"),
+            "Item",
+            "p should have pasted the deleted column back, right of the cursor"
+        );
+        assert_eq!(
+            app.cell_input("A1"),
+            "Cost",
+            "the column p inserted after should keep its own content"
         );
     }
 
