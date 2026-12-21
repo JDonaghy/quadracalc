@@ -33,6 +33,12 @@
 //! motion, scroll the view and report the active cell against where
 //! the user actually is rather than that edge.
 //!
+//! The `:` command line ([`parse_cmdline`]) takes a cell address, a
+//! row number, an ex command (`:w`, `:q`, `:e`, `:undo`, `:set
+//! keymap=…`) or a bare command id, and passes anything else to the
+//! command palette as its query (the omnibar). See [`CmdLine`] for the
+//! full list.
+//!
 //! GUI shortcut conventions: vim only ever claims plain keys and
 //! `Ctrl`-chords, never `Cmd` or `Alt`, so on macOS every `Cmd` shortcut
 //! keeps working unchanged. On GTK and Windows, where `Ctrl` is the GUI
@@ -98,6 +104,7 @@ use quadraui::{Key, Modifiers, NamedKey};
 use serde_json::Value;
 
 use crate::address::Address;
+use crate::keymap::Keymap;
 
 /// Largest count a count prefix accumulates to; extra digits are
 /// ignored rather than overflowing.
@@ -1462,6 +1469,14 @@ pub(crate) fn toggle_case(text: &str) -> String {
 }
 
 /// What a `:` command line asks for.
+///
+/// Each ex command maps onto a command id `CalcApp::run_command_id`
+/// already dispatches (`file.save`, `file.saveAs`, `file.open`,
+/// `edit.undo`, `edit.redo`, `crate::menu::QUIT`), so `:w` behaves
+/// exactly like the File menu's Save, dirty-workbook prompts and all.
+/// A bare command id (`:home.insertRows`) runs that id directly, and
+/// any other text opens the command palette pre-filtered by it (the
+/// omnibar), so every GridCraft command stays reachable from `:`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CmdLine {
     /// Nothing typed.
@@ -1473,7 +1488,26 @@ pub(crate) enum CmdLine {
     },
     /// `:12` — row 12, keeping the column.
     Row(usize),
-    /// Anything else.
+    /// `:w` (`file.save`), or `:w path` (`file.saveAs` to `path`).
+    Write(Option<String>),
+    /// `:wq` / `:x`: save, then quit.
+    WriteQuit,
+    /// `:q` quits through the unsaved-changes prompt; `:q!` quits
+    /// without it.
+    Quit { force: bool },
+    /// `:e` opens the file dialog (`file.open`); `:e path` opens `path`.
+    Edit(Option<String>),
+    /// `:u` / `:undo` (`edit.undo`).
+    Undo,
+    /// `:red` / `:redo` (`edit.redo`).
+    Redo,
+    /// `:set keymap=excel` / `:set keymap=vim`.
+    SetKeymap(Keymap),
+    /// A command id (`:home.insertRows`), run as-is.
+    Command(String),
+    /// A recognised ex command used wrongly; the text is the error.
+    Invalid(String),
+    /// Anything else: the omnibar query.
     Unknown(String),
 }
 
@@ -1490,13 +1524,60 @@ pub(crate) fn parse_cmdline(line: &str) -> CmdLine {
         Some((sheet, cell)) => (Some(sheet.trim_matches('\'').to_string()), cell),
         None => (None, line),
     };
-    match Address::parse(&cell.replace('$', "")) {
-        Some(a) => CmdLine::Goto {
+    if let Some(a) = Address::parse(&cell.replace('$', "")) {
+        return CmdLine::Goto {
             sheet,
             cell: (a.row as usize, a.col as usize),
-        },
-        None => CmdLine::Unknown(line.to_string()),
+        };
     }
+    let (word, arg) = match line.split_once(char::is_whitespace) {
+        Some((word, arg)) => (word, Some(arg.trim().to_string()).filter(|a| !a.is_empty())),
+        None => (line, None),
+    };
+    match (word, arg) {
+        ("w" | "write", path) => CmdLine::Write(path),
+        ("wq" | "x" | "xit", None) => CmdLine::WriteQuit,
+        ("q" | "quit", None) => CmdLine::Quit { force: false },
+        ("q!" | "quit!" | "qa!" | "qall!", None) => CmdLine::Quit { force: true },
+        ("e" | "edit", path) => CmdLine::Edit(path),
+        ("u" | "un" | "undo", None) => CmdLine::Undo,
+        ("red" | "redo", None) => CmdLine::Redo,
+        ("set" | "se", Some(arg)) => parse_set(&arg),
+        ("set" | "se", None) => CmdLine::Invalid("Usage: :set keymap=excel|vim".into()),
+        (
+            "wq" | "x" | "xit" | "q" | "quit" | "q!" | "quit!" | "u" | "undo" | "red" | "redo",
+            Some(_),
+        ) => CmdLine::Invalid(format!("Trailing characters: {line}")),
+        (id, None) if is_command_id(id) => CmdLine::Command(id.to_string()),
+        _ => CmdLine::Unknown(line.to_string()),
+    }
+}
+
+/// `:set`'s argument. Only `keymap` is an option today.
+fn parse_set(arg: &str) -> CmdLine {
+    let value = arg
+        .strip_prefix("keymap=")
+        .or_else(|| arg.strip_prefix("km="));
+    match value {
+        Some("excel") => CmdLine::SetKeymap(Keymap::Excel),
+        Some("vim") => CmdLine::SetKeymap(Keymap::Vim),
+        Some(other) => CmdLine::Invalid(format!("Unknown keymap: {other} (excel or vim)")),
+        None => CmdLine::Invalid(format!("Unknown option: {arg}")),
+    }
+}
+
+/// Whether `id` names something `CalcApp::run_command_id` can run: a
+/// command the engine registers, or one of this app's own ids.
+fn is_command_id(id: &str) -> bool {
+    gridcraft_engine::find_command(id).is_some()
+        || [
+            crate::menu::QUIT,
+            crate::menu::BANDED_ROWS,
+            crate::menu::NERD_FONT_GLYPHS,
+            crate::menu::RIBBON_VISIBLE,
+            crate::menu::KEYMAP_TOGGLE,
+        ]
+        .contains(&id)
 }
 
 #[cfg(test)]
@@ -1699,7 +1780,64 @@ mod tests {
             }
         );
         assert_eq!(parse_cmdline("12"), CmdLine::Row(11));
-        assert_eq!(parse_cmdline("wq"), CmdLine::Unknown("wq".into()));
+        assert_eq!(parse_cmdline("wq"), CmdLine::WriteQuit);
+    }
+
+    #[test]
+    fn parse_cmdline_ex_commands() {
+        assert_eq!(parse_cmdline("w"), CmdLine::Write(None));
+        assert_eq!(
+            parse_cmdline("w  out.xlsx "),
+            CmdLine::Write(Some("out.xlsx".into()))
+        );
+        assert_eq!(parse_cmdline("x"), CmdLine::WriteQuit);
+        assert_eq!(parse_cmdline("q"), CmdLine::Quit { force: false });
+        assert_eq!(parse_cmdline("q!"), CmdLine::Quit { force: true });
+        assert_eq!(parse_cmdline("e"), CmdLine::Edit(None));
+        assert_eq!(
+            parse_cmdline("e book.xlsx"),
+            CmdLine::Edit(Some("book.xlsx".into()))
+        );
+        // `e5` is a cell, not `:e` with an argument.
+        assert_eq!(
+            parse_cmdline("e5"),
+            CmdLine::Goto {
+                sheet: None,
+                cell: (4, 4)
+            }
+        );
+        assert_eq!(parse_cmdline("undo"), CmdLine::Undo);
+        assert_eq!(parse_cmdline("red"), CmdLine::Redo);
+        assert_eq!(
+            parse_cmdline("set keymap=excel"),
+            CmdLine::SetKeymap(Keymap::Excel)
+        );
+        assert!(matches!(
+            parse_cmdline("set keymap=emacs"),
+            CmdLine::Invalid(_)
+        ));
+        assert!(matches!(parse_cmdline("set number"), CmdLine::Invalid(_)));
+        assert!(matches!(parse_cmdline("q now"), CmdLine::Invalid(_)));
+    }
+
+    #[test]
+    fn parse_cmdline_command_ids_and_omnibar() {
+        assert_eq!(
+            parse_cmdline("home.insertRows"),
+            CmdLine::Command("home.insertRows".into())
+        );
+        assert_eq!(
+            parse_cmdline("keymap.toggle"),
+            CmdLine::Command("keymap.toggle".into())
+        );
+        assert_eq!(
+            parse_cmdline("no.suchCommand"),
+            CmdLine::Unknown("no.suchCommand".into())
+        );
+        assert_eq!(
+            parse_cmdline("insert rows"),
+            CmdLine::Unknown("insert rows".into())
+        );
     }
 
     #[test]

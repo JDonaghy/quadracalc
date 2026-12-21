@@ -383,3 +383,11 @@ fn gtk_vim_visual_modes_select_and_operate_on_the_grid() {
     let mut driver = GtkDriver::new(app, W, H);
     scenarios::vim_visual_modes_select_and_operate_on_the_grid(&mut driver);
 }
+
+#[test]
+fn gtk_vim_command_line_runs_ex_commands_and_omnibar() {
+    let mut app = CalcApp::with_sample().unwrap();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = GtkDriver::new(app, W, H);
+    scenarios::vim_command_line_runs_ex_commands_and_omnibar(&mut driver);
+}
