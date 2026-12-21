@@ -68,7 +68,7 @@ use crate::sidebar::{self, Sidebar};
 use crate::ui_requests;
 use crate::vim::{
     self, Axis, CmdLine, LastChange, Location, Motion, MotionCtx, Occupancy, RegisterSnapshot,
-    VimCommand, VimState,
+    VimCommand, VimState, Visual, VisualOp,
 };
 
 /// Rows in the demo sheet — far more than any terminal or window shows at
@@ -450,12 +450,13 @@ pub struct View {
     /// This session's active keymap (`CalcApp::keymap`) — `Mode::badge`
     /// reads it to pick Excel's own badge words or vim's mode names.
     pub keymap: Keymap,
-    /// Whether the current selection spans more than one cell — the
-    /// same `top == bottom && left == right` test `CalcApp::refresh`'s
-    /// own `selection_label` already computes, carried through so
-    /// `Mode::badge` can show vim's own `VISUAL` for a range selection
-    /// instead of `NORMAL` without recomputing `grid.selection_bounds`
-    /// itself. Meaningless (and unread) outside `Keymap::Vim`.
+    /// Whether the current selection spans more than one cell, or a
+    /// visual selection (`crate::vim::VimState::visual`) is open even
+    /// on a single cell (the instant `v`/`V`/`Ctrl-v`/`gV` is pressed,
+    /// before any motion widens it) — carried through so `Mode::badge`
+    /// can show vim's own `VISUAL` without recomputing
+    /// `grid.selection_bounds` itself. Meaningless (and unread) outside
+    /// `Keymap::Vim`.
     pub selection_is_range: bool,
     /// Whether this frame is for a terminal, where `:` opens the palette.
     pub tui_shaped: bool,
@@ -1193,8 +1194,19 @@ impl CalcApp {
     }
 
     pub fn cursor(&self) -> Address {
-        let (row, col) = self.grid.cursor;
+        let (row, col) = self.vim_cursor();
         Address::new(row as u32, col as u32)
+    }
+
+    /// Where the user actually is: `self.grid.cursor`, unless a `V`/
+    /// `Ctrl-v`/`gV` visual selection has widened it into a selection
+    /// corner (`VimState::logical`'s own doc), in which case that real
+    /// position instead.
+    fn vim_cursor(&self) -> (usize, usize) {
+        self.vim
+            .logical
+            .map(|(_, cursor)| cursor)
+            .unwrap_or(self.grid.cursor)
     }
 
     /// The current selection's top-left corner — a single cell's own
@@ -2114,7 +2126,8 @@ impl CalcApp {
 
         let a1 = self.cursor().a1();
         let (top, left, bottom, right) = self.grid.selection_bounds();
-        let selection_is_range = !(top == bottom && left == right);
+        let selection_is_range = !(top == bottom && left == right)
+            || (self.keymap == Keymap::Vim && self.vim.visual.is_some());
         let selection_label = if !selection_is_range {
             a1.clone()
         } else {
@@ -3458,6 +3471,7 @@ impl AppLogic for CalcApp {
                 if let CellGridHit::Cell(row, col) = layout.hit_test(position.x, position.y) {
                     self.grid.cursor = (row, col);
                     self.grid.selection_anchor = None;
+                    self.forget_vim_visual();
                     let text = self.cell_input(&Address::new(row as u32, col as u32).a1());
                     self.start_editing(text);
                     // Like F2 and a formula-bar click — see the comment
@@ -3692,6 +3706,26 @@ fn vim_format_number(n: f64) -> String {
     }
 }
 
+/// The engine range string `bounds` (inclusive, 0-based `(top, left,
+/// bottom, right)`) covers along `axis`: whole rows (`"2:3"`), whole
+/// columns (`"B:C"`) or the block of cells itself (`"A1:B3"`).
+fn vim_range(axis: Axis, bounds: (usize, usize, usize, usize)) -> String {
+    let (top, left, bottom, right) = bounds;
+    match axis {
+        Axis::Rows => format!("{}:{}", top + 1, bottom + 1),
+        Axis::Cols => format!(
+            "{}:{}",
+            column_label(left as u32),
+            column_label(right as u32)
+        ),
+        Axis::Cells => format!(
+            "{}:{}",
+            Address::new(top as u32, left as u32).a1(),
+            Address::new(bottom as u32, right as u32).a1()
+        ),
+    }
+}
+
 impl CalcApp {
     /// The unit system `backend` lays primitives out in — what
     /// [`CellGrid::handle`]'s host reports through
@@ -3782,6 +3816,9 @@ impl CalcApp {
                 if std::mem::take(&mut self.suppress_navigation) {
                     return Reaction::Redraw;
                 }
+                if (cursor, selection_anchor) != (self.grid.cursor, self.grid.selection_anchor) {
+                    self.forget_vim_visual();
+                }
                 self.grid.cursor = cursor;
                 self.grid.selection_anchor = selection_anchor;
                 self.grid.row_scroll = row_scroll;
@@ -3854,6 +3891,7 @@ impl CalcApp {
                         });
                         self.grid.cursor = (row, col);
                         self.grid.selection_anchor = None;
+                        self.forget_vim_visual();
                         self.suppress_navigation = true;
                     }
                 }
@@ -3965,23 +4003,54 @@ impl CalcApp {
                 }
             }
             VimCommand::GoToPrecedent => self.vim_go_to_precedent(backend),
-            VimCommand::Execute(line) => match vim::parse_cmdline(&line) {
-                CmdLine::Empty => {}
-                CmdLine::Row(row) => {
-                    let target = Location {
-                        sheet: self.active_sheet_name(),
-                        cell: (row, self.grid.cursor.1),
+            VimCommand::Execute(line) => {
+                // `:` opened from a visual selection pre-fills `'<,'>`
+                // (`VimState::feed_char`'s own doc). It's stripped before
+                // parsing, since `parse_cmdline` has no ex-range grammar;
+                // the selection that opened it closes either way, as an
+                // ex command from visual mode does in vim.
+                let was_visual = self.vim.visual.is_some();
+                let rest = line.strip_prefix("'<,'>").unwrap_or(&line);
+                match vim::parse_cmdline(rest) {
+                    CmdLine::Empty => {}
+                    CmdLine::Row(row) => {
+                        let target = Location {
+                            sheet: self.active_sheet_name(),
+                            cell: (row, self.vim_cursor().1),
+                        };
+                        self.vim_jump(target, backend);
+                    }
+                    CmdLine::Goto { sheet, cell } => {
+                        let sheet = sheet.unwrap_or_else(|| self.active_sheet_name());
+                        self.vim_jump(Location { sheet, cell }, backend);
+                    }
+                    CmdLine::Unknown(text) => {
+                        self.error = Some(format!("Not a cell address: {text}"));
+                    }
+                }
+                if was_visual {
+                    self.vim.visual = None;
+                    self.close_visual_selection(backend);
+                }
+            }
+            VimCommand::ToggleVisual(new_visual) => self.vim_set_visual(new_visual, backend),
+            VimCommand::SwapVisualCorners => {
+                if let Some(anchor) = self.grid.selection_anchor {
+                    self.grid.selection_anchor = Some(self.grid.cursor);
+                    self.grid.cursor = anchor;
+                    let reveal_target = if let Some((true_anchor, true_cursor)) = self.vim.logical {
+                        self.vim.logical = Some((true_cursor, true_anchor));
+                        true_anchor
+                    } else {
+                        anchor
                     };
-                    self.vim_jump(target, backend);
+                    self.reveal(reveal_target, backend);
                 }
-                CmdLine::Goto { sheet, cell } => {
-                    let sheet = sheet.unwrap_or_else(|| self.active_sheet_name());
-                    self.vim_jump(Location { sheet, cell }, backend);
-                }
-                CmdLine::Unknown(text) => {
-                    self.error = Some(format!("Not a cell address: {text}"));
-                }
-            },
+            }
+            VimCommand::VisualOperator { op, kind, register } => {
+                self.vim_visual_operator(op, kind, register, backend)
+            }
+            VimCommand::ExitVisual => self.close_visual_selection(backend),
             VimCommand::ClearCells { count } => self.vim_clear_cells(count.unwrap_or(1)),
             VimCommand::DeleteLines {
                 axis,
@@ -4008,6 +4077,189 @@ impl CalcApp {
         }
     }
 
+    /// `v`/`V`/`Ctrl-v`/`gV`: `VimState::feed` has already set
+    /// `self.vim.visual` (`VimCommand::ToggleVisual`'s own doc); this
+    /// catches the grid's selection up to it. `None` closes it,
+    /// `Some(kind)` opens one on the cursor cell or reshapes the open
+    /// one in place through `vim::shape_visual_selection`.
+    fn vim_set_visual(&mut self, new_visual: Option<Visual>, backend: &dyn Backend) {
+        match new_visual {
+            None => self.close_visual_selection(backend),
+            Some(kind) => {
+                self.grid.selection_anchor.get_or_insert(self.grid.cursor);
+                self.reshape_visual_selection(kind, backend);
+            }
+        }
+    }
+
+    /// Drops vim's visual state without touching the grid, for every
+    /// path that collapses or replaces the selection outside vim (a
+    /// click, an Excel-keymap move, a jump through `go_to_cell`): the
+    /// badge then stops reading VISUAL and the next motion is a plain
+    /// move rather than re-anchoring a selection at the new cell.
+    fn forget_vim_visual(&mut self) {
+        self.vim.visual = None;
+        self.vim.logical = None;
+    }
+
+    /// Closes whatever visual selection is open. When `V`/`Ctrl-v`/`gV`
+    /// had widened `self.grid.cursor` into a selection corner, the real
+    /// position in `self.vim.logical` is put back and scrolled to, so
+    /// the cursor doesn't stay stuck at the sheet's edge.
+    fn close_visual_selection(&mut self, backend: &dyn Backend) {
+        self.grid.selection_anchor = None;
+        if let Some((_, cursor)) = self.vim.logical.take() {
+            self.grid.cursor = cursor;
+            self.reveal(cursor, backend);
+        }
+    }
+
+    /// Reshapes the current selection to `kind` through
+    /// `vim::shape_visual_selection`: `self.grid`'s
+    /// `(selection_anchor, cursor)` pair gets the widened corners for
+    /// painting and `selection_bounds`, `self.vim.logical` keeps the
+    /// real pair, and the view scrolls to the real cursor.
+    fn reshape_visual_selection(&mut self, kind: Visual, backend: &dyn Backend) {
+        let anchor = self
+            .vim
+            .logical
+            .map(|(anchor, _)| anchor)
+            .unwrap_or_else(|| self.grid.selection_anchor.unwrap_or(self.grid.cursor));
+        let cursor = self.vim_cursor();
+        let (new_anchor, new_cursor) = vim::shape_visual_selection(
+            kind,
+            anchor,
+            cursor,
+            self.grid.row_count,
+            self.grid.col_count,
+        );
+        self.grid.selection_anchor = Some(new_anchor);
+        self.grid.cursor = new_cursor;
+        self.vim.logical = (kind != Visual::Char).then_some((anchor, cursor));
+        self.reveal(cursor, backend);
+    }
+
+    /// `y`/`d`/`x`/`c`/`~`/`>` over the visual selection that was open as
+    /// `kind`, then land on its top-left corner with the selection
+    /// closed, as vim does.
+    ///
+    /// `y`, `d`/`x` and `c` fill `register` (or the unnamed one) the
+    /// same way `yy`/`dd` do, so `p`/`P` put the capture back: `V`
+    /// captures whole rows and `d` deletes them structurally (`dd` over
+    /// the selected rows); `Ctrl-v`/`gV` captures whole columns and `d`
+    /// deletes them (`dc` over the selected columns); `v` captures a
+    /// block of cells and `d` clears them in place. `c` always clears in
+    /// place, then opens an edit on the top-left cell.
+    fn vim_visual_operator(
+        &mut self,
+        op: VisualOp,
+        kind: Visual,
+        register: Option<char>,
+        backend: &mut dyn Backend,
+    ) {
+        let bounds = self.grid.selection_bounds();
+        let (top, left, bottom, right) = bounds;
+        let axis = match kind {
+            Visual::Char => Axis::Cells,
+            Visual::Line => Axis::Rows,
+            Visual::Block => Axis::Cols,
+        };
+        let reg = register.unwrap_or(vim::DEFAULT_REGISTER);
+        match op {
+            VisualOp::Yank => {
+                if let Err(e) = self.vim_capture_lines(reg, axis, bounds, backend) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            VisualOp::Delete if axis != Axis::Cells => {
+                let count = match axis {
+                    Axis::Cols => right - left + 1,
+                    _ => bottom - top + 1,
+                };
+                self.go_to_cell((top, left), backend);
+                self.vim_delete_lines(axis, count, Some(reg), backend);
+                return;
+            }
+            VisualOp::Delete | VisualOp::Change => {
+                let result = self
+                    .vim_capture_lines(reg, axis, bounds, backend)
+                    .and_then(|range| {
+                        self.execute("edit.clearContents", json!({ "range": range }))
+                    });
+                if let Err(e) = result {
+                    self.error = Some(e.to_string());
+                }
+            }
+            VisualOp::ToggleCase => self.vim_toggle_case(&vim_range(axis, bounds)),
+            VisualOp::FillRight => {
+                if let Err(e) = clipboard::fill_right(self, backend) {
+                    self.error = Some(e.to_string());
+                }
+            }
+        }
+        self.go_to_cell((top, left), backend);
+        if op == VisualOp::Change {
+            self.start_editing(String::new());
+        }
+    }
+
+    /// `~` over `range`: one `sheet.read`/`range.setValues` round trip
+    /// rather than a cell-by-cell loop, so it's a single undo step.
+    /// `sheet.read` clips a whole-row/whole-column `range` to the used
+    /// range, and the write goes to the range it reports back, so a
+    /// `gV~` touches only the cells that hold data. `formulas: true`
+    /// reports a formula cell as its `=...` text; [`vim::toggle_case`]
+    /// only runs on a plain-text string that doesn't start with `=`, so
+    /// formulas, numbers, booleans and blanks round-trip unchanged.
+    fn vim_toggle_case(&mut self, range: &str) {
+        let read = match self.execute("sheet.read", json!({ "range": range, "formulas": true })) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let Some(rows) = read.get("values").and_then(Value::as_array) else {
+            self.error = Some("sheet.read returned no values".to_string());
+            return;
+        };
+        if rows
+            .iter()
+            .all(|row| row.as_array().is_none_or(Vec::is_empty))
+        {
+            return;
+        }
+        let read_range = read
+            .get("range")
+            .and_then(Value::as_str)
+            .unwrap_or(range)
+            .to_string();
+        let toggled: Vec<Vec<Value>> = rows
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .map(|cells| {
+                        cells
+                            .iter()
+                            .map(|v| match v {
+                                Value::String(s) if !s.starts_with('=') => {
+                                    Value::String(vim::toggle_case(s))
+                                }
+                                other => other.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        if let Err(e) = self.execute(
+            "range.setValues",
+            json!({ "range": read_range, "values": toggled }),
+        ) {
+            self.error = Some(e.to_string());
+        }
+    }
+
     /// The active sheet's name, or empty for a workbook with none.
     fn active_sheet_name(&self) -> String {
         sheets::active_sheet_name(&self.session).unwrap_or_default()
@@ -4017,7 +4269,7 @@ impl CalcApp {
     fn vim_location(&self) -> Location {
         Location {
             sheet: self.active_sheet_name(),
-            cell: self.grid.cursor,
+            cell: self.vim_cursor(),
         }
     }
 
@@ -4100,7 +4352,7 @@ impl CalcApp {
             .filter(|r| r.start + r.size <= layout.viewport_height + 0.01)
             .map(|r| r.index)
             .collect();
-        let (row, col) = self.grid.cursor;
+        let (row, col) = self.vim_cursor();
         let data = if motion.needs_data() {
             self.execute("sheet.read", json!({ "formatted": true }))
                 .map(|v| Occupancy::from_sheet_read(&v))
@@ -4135,7 +4387,32 @@ impl CalcApp {
             }
             .min(max_scroll);
         }
-        self.go_to_cell(target, backend);
+        // A visual selection stays open across a motion: the anchor
+        // holds, the cursor moves to `target`, and the pair is re-shaped
+        // for `V`/`Ctrl-v`'s whole-row/whole-column selections — see
+        // `vim::shape_visual_selection`'s own doc. Otherwise this is an
+        // ordinary cursor move, which collapses any selection.
+        match self.vim.visual {
+            Some(kind) => {
+                let anchor = self
+                    .vim
+                    .logical
+                    .map(|(anchor, _)| anchor)
+                    .unwrap_or_else(|| self.grid.selection_anchor.unwrap_or((row, col)));
+                let (new_anchor, new_cursor) = vim::shape_visual_selection(
+                    kind,
+                    anchor,
+                    target,
+                    self.grid.row_count,
+                    self.grid.col_count,
+                );
+                self.grid.selection_anchor = Some(new_anchor);
+                self.grid.cursor = new_cursor;
+                self.vim.logical = (kind != Visual::Char).then_some((anchor, target));
+                self.reveal(target, backend);
+            }
+            None => self.go_to_cell(target, backend),
+        }
     }
 
     /// `x`: clear `count` cells rightward from the cursor, in place —
@@ -4184,14 +4461,7 @@ impl CalcApp {
         backend: &mut dyn Backend,
     ) -> anyhow::Result<String> {
         let (top, left, bottom, right) = bounds;
-        let range = match axis {
-            Axis::Rows => format!("{}:{}", top + 1, bottom + 1),
-            Axis::Cols => format!(
-                "{}:{}",
-                column_label(left as u32),
-                column_label(right as u32)
-            ),
-        };
+        let range = vim_range(axis, bounds);
         let value = self.execute("sheet.read", json!({ "range": range, "formulas": true }))?;
         let rows = value
             .get("values")
@@ -4219,7 +4489,7 @@ impl CalcApp {
             None => (0, 0),
         };
         let line_count = match axis {
-            Axis::Rows => bottom - top + 1,
+            Axis::Rows | Axis::Cells => bottom - top + 1,
             Axis::Cols => right - left + 1,
         };
         self.vim.set_register(
@@ -4264,6 +4534,10 @@ impl CalcApp {
                 let last = (orig_col + count - 1).min(self.grid.col_count.saturating_sub(1));
                 (0, orig_col, self.grid.row_count.saturating_sub(1), last)
             }
+            Axis::Cells => {
+                let last = (orig_col + count - 1).min(self.grid.col_count.saturating_sub(1));
+                (orig_row, orig_col, orig_row, last)
+            }
         };
         let range = match self.vim_capture_lines(reg, axis, bounds, backend) {
             Ok(range) => range,
@@ -4275,6 +4549,7 @@ impl CalcApp {
         let result = match axis {
             Axis::Rows => self.execute("home.deleteRows", json!({ "rows": range })),
             Axis::Cols => self.execute("home.deleteColumns", json!({ "cols": range })),
+            Axis::Cells => self.execute("edit.clearContents", json!({ "range": range })),
         };
         if let Err(e) = result {
             self.error = Some(e.to_string());
@@ -4311,7 +4586,9 @@ impl CalcApp {
     /// `p`/`P`: put register `register` (or the unnamed one)'s last
     /// yank/delete after (`after`) or before the cursor. A row register
     /// inserts blank rows and fills them; a column one does the same
-    /// across columns. When the unnamed register's capture is still the
+    /// across columns; a block of cells from `v` overwrites the cells
+    /// starting right of the cursor (`p`) or at it (`P`), inserting
+    /// nothing. When the unnamed register's capture is still the
     /// thing the engine's own internal clipboard holds (a plain `yy`,
     /// with no structural edit in between), the fill goes through
     /// `home.insertCopiedCells` so a formula's relative references
@@ -4333,6 +4610,7 @@ impl CalcApp {
         let (row0, col0) = match snapshot.axis {
             Axis::Rows => (if after { orig_row + 1 } else { orig_row }, 0),
             Axis::Cols => (0, if after { orig_col + 1 } else { orig_col }),
+            Axis::Cells => (orig_row, if after { orig_col + 1 } else { orig_col }),
         };
         let at = Address::new(row0 as u32, col0 as u32).a1();
         // The unnamed register's own insert-and-fill is one atomic
@@ -4342,14 +4620,18 @@ impl CalcApp {
         // if the clipboard it needs is already gone, fall back to the
         // snapshot below instead of surfacing that as an error.
         let result = if reg == vim::DEFAULT_REGISTER {
-            let shift = match snapshot.axis {
-                Axis::Rows => "down",
-                Axis::Cols => "right",
+            let pasted = match snapshot.axis {
+                Axis::Rows => self.execute(
+                    "home.insertCopiedCells",
+                    json!({ "at": at, "shift": "down" }),
+                ),
+                Axis::Cols => self.execute(
+                    "home.insertCopiedCells",
+                    json!({ "at": at, "shift": "right" }),
+                ),
+                Axis::Cells => self.execute("edit.paste", json!({ "at": at })),
             };
-            match self.execute(
-                "home.insertCopiedCells",
-                json!({ "at": at, "shift": shift }),
-            ) {
+            match pasted {
                 Err(e) if e.to_string().contains("the clipboard is empty") => {
                     self.vim_paste_from_snapshot(&snapshot, row0, col0, count)
                 }
@@ -4390,6 +4672,8 @@ impl CalcApp {
         count: usize,
     ) -> anyhow::Result<Value> {
         let insert = match snapshot.axis {
+            // A block of cells pastes over what's there; nothing to insert.
+            Axis::Cells => Ok(json!({})),
             Axis::Rows => self.execute(
                 "home.insertRows",
                 json!({ "rows": format!("{}:{}", row0 + 1, row0 + count) }),
@@ -4818,6 +5102,7 @@ impl CalcApp {
             }
             Action::CollapseSelection => {
                 self.grid.selection_anchor = None;
+                self.forget_vim_visual();
                 self.refresh(backend);
                 Reaction::Redraw
             }
@@ -5062,6 +5347,7 @@ impl CalcApp {
     fn go_to_cell(&mut self, cell: (usize, usize), backend: &dyn Backend) {
         self.grid.cursor = cell;
         self.grid.selection_anchor = None;
+        self.forget_vim_visual();
         self.reveal(cell, backend);
     }
 
@@ -5620,6 +5906,7 @@ impl CalcApp {
             if !(top..=bottom).contains(&row) || !(left..=right).contains(&col) {
                 self.grid.cursor = (row, col);
                 self.grid.selection_anchor = None;
+                self.forget_vim_visual();
             }
         }
         self.open_context_menu(at, backend);
@@ -7496,9 +7783,9 @@ mod tests {
         assert_eq!(app.cursor().a1(), "A6");
         vim_keys(&mut app, &mut b, "2lk");
         assert_eq!(app.cursor().a1(), "C5");
-        // `z`/`v`/`n` are still unmapped (unlike `x`/`q`, now real
-        // commands — see `crate::vim`'s module doc).
-        vim_keys(&mut app, &mut b, "zvn");
+        // `z`/`n` are unmapped; `x`/`q`/`v` are commands of their own
+        // (see `crate::vim`'s module doc).
+        vim_keys(&mut app, &mut b, "zn");
         assert!(
             app.grid.editing.is_none(),
             "normal mode never types into a cell"
@@ -7944,5 +8231,424 @@ mod tests {
             "replaying the macro should redo the same cell edit at the new cursor"
         );
         assert_eq!(app.cursor().a1(), "C3");
+    }
+
+    /// `v` opens a cell-range visual selection on the cursor cell alone
+    /// (reading `VISUAL` even with nothing yet extended), and `jl`
+    /// widens it by moving the cursor while the anchor holds.
+    #[test]
+    fn vim_v_opens_char_visual_and_motions_extend_it() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "v");
+        assert!(app.view().selection_is_range, "v opens VISUAL immediately");
+        assert_eq!(app.grid.selection_bounds(), (0, 0, 0, 0));
+        vim_keys(&mut app, &mut b, "jjl");
+        assert_eq!(app.grid.selection_bounds(), (0, 0, 2, 1));
+        assert_eq!(app.cursor().a1(), "B3");
+        assert_eq!(app.view().selection_label, "A1:B3");
+    }
+
+    /// `V` widens a char selection to span every column of the selected
+    /// rows; switching to `V` mid-selection re-shapes it in place.
+    #[test]
+    fn vim_capital_v_selects_whole_rows() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "jlvV");
+        let (top, left, bottom, right) = app.grid.selection_bounds();
+        assert_eq!((top, bottom), (1, 1), "still just row 2");
+        assert_eq!((left, right), (0, app.grid.col_count - 1));
+        vim_keys(&mut app, &mut b, "j");
+        assert_eq!(app.grid.selection_bounds().2, 2, "j extends the rows");
+    }
+
+    /// `Ctrl-v` and `gV` both widen to every row of the selected
+    /// columns.
+    #[test]
+    fn vim_ctrl_v_and_g_v_select_whole_columns() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "l");
+        vim_ctrl(&mut app, &mut b, 'v');
+        let (top, left, bottom, right) = app.grid.selection_bounds();
+        assert_eq!((left, right), (1, 1), "still just column B");
+        assert_eq!((top, bottom), (0, app.grid.row_count - 1));
+
+        app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
+        assert!(!app.view().selection_is_range, "Escape closed it");
+
+        vim_keys(&mut app, &mut b, "gV");
+        assert_eq!(
+            app.grid.selection_bounds(),
+            (0, 1, app.grid.row_count - 1, 1),
+            "gV opens the same whole-column shape directly, with no `v` first"
+        );
+    }
+
+    /// `gV` widens the selection to every row of column A without
+    /// moving the real cursor or scrolling the view there — `CellGrid`
+    /// only has one `cursor` field, reused as the widened selection's
+    /// far corner (`row_count - 1`), so painting it naively would both
+    /// jump `app.cursor()` to the sheet's last row and scroll
+    /// `row_scroll` all the way down. `j` then moves the real,
+    /// unwidened position vim.rs/app.rs track alongside it
+    /// (`VimState::logical`'s own doc), even though the rendered
+    /// selection — already every row — doesn't visibly change.
+    #[test]
+    fn vim_g_v_tracks_the_real_cursor_instead_of_the_widened_corner() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "gV");
+        assert_eq!(app.cursor().a1(), "A1", "gV never moves the real cursor");
+        assert_eq!(app.grid.row_scroll, 0, "gV never scrolls to the far edge");
+        assert_eq!(
+            app.grid.selection_bounds(),
+            (0, 0, app.grid.row_count - 1, 0),
+            "the selection itself still spans every row of column A"
+        );
+
+        vim_keys(&mut app, &mut b, "j");
+        assert_eq!(app.cursor().a1(), "A2", "j moves the real position");
+        assert_eq!(app.grid.row_scroll, 0, "j never scrolls either");
+        assert_eq!(
+            app.grid.selection_bounds(),
+            (0, 0, app.grid.row_count - 1, 0),
+            "still every row — j doesn't change which columns are selected"
+        );
+
+        app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
+        assert_eq!(
+            app.cursor().a1(),
+            "A2",
+            "closing the selection keeps the real position, not the widened corner"
+        );
+    }
+
+    /// `V` has the same real-cursor tracking as `gV`/`Ctrl-v`, across
+    /// columns instead of rows: widening never scrolls `col_scroll`
+    /// to the sheet's last column, and `l` moves the real column `h`/`l`
+    /// would otherwise be stuck re-widening back to the edge every
+    /// time.
+    #[test]
+    fn vim_capital_v_tracks_the_real_cursor_instead_of_the_widened_corner() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "V");
+        assert_eq!(app.cursor().a1(), "A1", "V never moves the real cursor");
+        assert_eq!(app.grid.col_scroll, 0, "V never scrolls to the far edge");
+
+        vim_keys(&mut app, &mut b, "l");
+        assert_eq!(app.cursor().a1(), "B1", "l moves the real column");
+        assert_eq!(app.grid.col_scroll, 0, "l never scrolls either");
+        assert_eq!(
+            app.grid.selection_bounds(),
+            (0, 0, 0, app.grid.col_count - 1),
+            "still every column — l doesn't change which rows are selected"
+        );
+    }
+
+    /// `o` swaps which corner the cursor sits on without closing the
+    /// selection.
+    #[test]
+    fn vim_o_swaps_corners() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "v");
+        vim_keys(&mut app, &mut b, "jjl");
+        assert_eq!(app.cursor().a1(), "B3");
+        vim_keys(&mut app, &mut b, "o");
+        assert_eq!(app.cursor().a1(), "A1", "o swaps to the other corner");
+        assert_eq!(
+            app.grid.selection_bounds(),
+            (0, 0, 2, 1),
+            "the selection itself is unchanged"
+        );
+        assert!(
+            app.view().selection_is_range,
+            "o never closes the selection"
+        );
+    }
+
+    /// Escape closes a visual selection, touching no cell.
+    #[test]
+    fn vim_escape_closes_visual_without_an_operator() {
+        let (mut app, mut b) = vim_app();
+        app.set_cell("A1", "keep").unwrap();
+        vim_keys(&mut app, &mut b, "v");
+        vim_keys(&mut app, &mut b, "jl");
+        app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
+        assert!(!app.view().selection_is_range);
+        assert_eq!(
+            app.grid.selection_bounds(),
+            (1, 1, 1, 1),
+            "collapsed to the cursor cell"
+        );
+        assert_eq!(app.cell_input("A1"), "keep");
+    }
+
+    /// `y` copies the selection's text without clearing it, and closes
+    /// the selection on the cell it started from.
+    #[test]
+    fn vim_y_yanks_without_clearing() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        app.set_cell("A1", "one").unwrap();
+        app.set_cell("B1", "two").unwrap();
+
+        vim_keys(&mut app, &mut b, "v");
+        vim_keys(&mut app, &mut b, "l");
+        vim_keys(&mut app, &mut b, "y");
+
+        assert!(!app.view().selection_is_range, "y closes the selection");
+        assert_eq!(app.cursor().a1(), "A1");
+        assert_eq!(app.cell_input("A1"), "one");
+        assert_eq!(app.cell_input("B1"), "two");
+
+        // The engine's own clipboard is armed: pasting elsewhere lands
+        // the same two cells.
+        app.execute("edit.paste", json!({ "at": "A3" })).unwrap();
+        assert_eq!(app.cell_input("A3"), "one");
+        assert_eq!(app.cell_input("B3"), "two");
+    }
+
+    /// `d` and `x` both clear every cell in the selection and land the
+    /// cursor on its top-left corner.
+    #[test]
+    fn vim_d_and_x_clear_the_selection() {
+        for op in ["d", "x"] {
+            let mut app = CalcApp::new();
+            app.set_keymap(Keymap::Vim);
+            let mut b = backend();
+            app.setup(&mut b);
+            app.set_cell("A1", "one").unwrap();
+            app.set_cell("B1", "two").unwrap();
+
+            vim_keys(&mut app, &mut b, "v");
+            vim_keys(&mut app, &mut b, "l");
+            vim_keys(&mut app, &mut b, op);
+
+            assert_eq!(app.cell_input("A1"), "", "{op} should clear A1");
+            assert_eq!(app.cell_input("B1"), "", "{op} should clear B1");
+            assert!(!app.view().selection_is_range);
+            assert_eq!(app.cursor().a1(), "A1");
+        }
+    }
+
+    /// `c` clears the selection and opens an edit on its top-left cell.
+    #[test]
+    fn vim_c_clears_and_starts_editing() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        app.set_cell("A1", "one").unwrap();
+
+        vim_keys(&mut app, &mut b, "v");
+        vim_keys(&mut app, &mut b, "c");
+
+        assert_eq!(app.cell_input("A1"), "");
+        assert!(app.grid.editing.is_some(), "c should open an edit");
+        assert_eq!(app.mode(), Mode::Edit);
+    }
+
+    /// `~` swaps upper/lower case in every selected cell's plain text,
+    /// leaving a formula cell's formula untouched.
+    #[test]
+    fn vim_tilde_toggles_case_and_skips_formulas() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        app.set_cell("A1", "Hello").unwrap();
+        app.set_cell("B1", "=1+1").unwrap();
+
+        vim_keys(&mut app, &mut b, "v");
+        vim_keys(&mut app, &mut b, "l");
+        vim_keys(&mut app, &mut b, "~");
+
+        assert_eq!(app.cell_input("A1"), "hELLO");
+        assert_eq!(app.cell_input("B1"), "=1+1", "a formula is never rewritten");
+        assert_eq!(app.cell_text("B1"), "2");
+    }
+
+    /// `>` fills the selection right from its left column, Excel's own
+    /// Fill Right.
+    #[test]
+    fn vim_greater_than_fills_right() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        app.set_cell("A1", "5").unwrap();
+
+        vim_keys(&mut app, &mut b, "v");
+        vim_keys(&mut app, &mut b, "ll");
+        vim_keys(&mut app, &mut b, ">");
+
+        assert_eq!(app.cell_text("B1"), "5");
+        assert_eq!(app.cell_text("C1"), "5");
+    }
+
+    /// `:` from a visual selection pre-fills `'<,'>`, shown in the
+    /// status bar, and the selection closes once the line executes.
+    #[test]
+    fn vim_colon_from_visual_prefills_and_closes_on_execute() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "vj");
+        assert!(app.view().selection_is_range);
+        vim_keys(&mut app, &mut b, ":");
+        assert_eq!(app.view().vim_pending, ":'<,'>");
+        vim_keys(&mut app, &mut b, "B7");
+        app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(app.cursor().a1(), "B7", "'<,'>B7 still resolves as B7");
+        assert!(
+            !app.view().selection_is_range,
+            "executing closes the selection"
+        );
+    }
+
+    /// The status bar's selection summary stays live while a visual
+    /// selection grows, same as a Shift+arrow range under Excel's
+    /// keymap.
+    #[test]
+    fn vim_visual_selection_keeps_the_live_stats() {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        app.set_cell("A1", "10").unwrap();
+        app.set_cell("A2", "20").unwrap();
+
+        vim_keys(&mut app, &mut b, "v");
+        assert_eq!(
+            app.view().selection_stats,
+            "Average: 10   Count: 1   Sum: 10"
+        );
+        vim_keys(&mut app, &mut b, "j");
+        assert_eq!(
+            app.view().selection_stats,
+            "Average: 15   Count: 2   Sum: 30"
+        );
+    }
+
+    /// A blank vim-keymap app with `cells` filled in.
+    fn vim_blank_app(cells: &[(&str, &str)]) -> (CalcApp, TuiBackend) {
+        let mut app = CalcApp::new();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        for (cell, input) in cells {
+            app.set_cell(cell, input).unwrap();
+        }
+        (app, b)
+    }
+
+    /// `vly` fills the unnamed register with the block of cells, so `P`
+    /// puts it back at the cursor and `p` one column right of it,
+    /// overwriting rather than inserting.
+    #[test]
+    fn vim_visual_yank_fills_the_unnamed_register_for_p() {
+        let (mut app, mut b) = vim_blank_app(&[("A1", "one"), ("B1", "two")]);
+        vim_keys(&mut app, &mut b, "vly");
+        app.go_to_cell((3, 0), &b); // A4
+        vim_keys(&mut app, &mut b, "P");
+        assert_eq!(app.cell_input("A4"), "one");
+        assert_eq!(app.cell_input("B4"), "two");
+        app.go_to_cell((5, 0), &b); // A6
+        vim_keys(&mut app, &mut b, "p");
+        assert_eq!(app.cell_input("A6"), "", "p puts right of the cursor");
+        assert_eq!(app.cell_input("B6"), "one");
+        assert_eq!(app.cell_input("C6"), "two");
+        assert_eq!(app.cell_input("A7"), "", "a cell block inserts no rows");
+    }
+
+    /// `vld` clears the cells in place and keeps what it cleared in the
+    /// unnamed register, so `P` restores it.
+    #[test]
+    fn vim_visual_delete_then_p_restores_the_cells() {
+        let (mut app, mut b) = vim_blank_app(&[("A1", "one"), ("B1", "two"), ("A2", "below")]);
+        vim_keys(&mut app, &mut b, "vld");
+        assert_eq!(app.cell_input("A1"), "");
+        assert_eq!(app.cell_input("B1"), "");
+        assert_eq!(
+            app.cell_input("A2"),
+            "below",
+            "a v-delete never shifts rows"
+        );
+        vim_keys(&mut app, &mut b, "P");
+        assert_eq!(app.cell_input("A1"), "one");
+        assert_eq!(app.cell_input("B1"), "two");
+    }
+
+    /// `"a` before a visual `y` fills that named register, leaving the
+    /// unnamed one alone.
+    #[test]
+    fn vim_visual_yank_into_a_named_register() {
+        let (mut app, mut b) = vim_blank_app(&[("A1", "one"), ("A2", "two")]);
+        vim_keys(&mut app, &mut b, "vj\"ay");
+        assert!(app.vim.register(vim::DEFAULT_REGISTER).is_none());
+        app.go_to_cell((0, 2), &b); // C1
+        vim_keys(&mut app, &mut b, "\"aP");
+        assert_eq!(app.cell_input("C1"), "one");
+        assert_eq!(app.cell_input("C2"), "two");
+    }
+
+    /// `Vjd` deletes the selected rows structurally, like `2dd`, and `P`
+    /// puts them back as rows.
+    #[test]
+    fn vim_capital_v_delete_removes_rows_and_p_restores_them() {
+        let (mut app, mut b) = vim_app();
+        // A1 "Item", A2 "Hosting", A3 "Domains"; the next row moves up.
+        let a4 = app.cell_input("A4");
+        vim_keys(&mut app, &mut b, "jVjd");
+        assert_eq!(
+            app.cell_input("A2"),
+            a4,
+            "rows 2-3 are gone, row 4 moved up"
+        );
+        assert!(!app.view().selection_is_range);
+        vim_keys(&mut app, &mut b, "P");
+        assert_eq!(app.cell_input("A2"), "Hosting");
+        assert_eq!(app.cell_input("A3"), "Domains");
+        assert_eq!(app.cell_input("A4"), a4);
+    }
+
+    /// `gVy` yanks whole columns, so `p` inserts them as a column right
+    /// of the cursor.
+    #[test]
+    fn vim_g_v_yank_then_p_inserts_a_column() {
+        let (mut app, mut b) = vim_blank_app(&[("A1", "a1"), ("A2", "a2"), ("B1", "b1")]);
+        vim_keys(&mut app, &mut b, "gVy");
+        assert_eq!(app.cursor().a1(), "A1");
+        assert_eq!(app.grid.row_scroll, 0);
+        vim_keys(&mut app, &mut b, "p");
+        assert_eq!(app.cell_input("B1"), "a1");
+        assert_eq!(app.cell_input("B2"), "a2");
+        assert_eq!(app.cell_input("C1"), "b1", "the old column B shifted right");
+    }
+
+    /// `gV~` only rewrites the cells that hold data, not all of the
+    /// column's rows.
+    #[test]
+    fn vim_g_v_tilde_toggles_the_used_part_of_the_column() {
+        let (mut app, mut b) = vim_blank_app(&[("A1", "Abc"), ("A3", "dEF"), ("B1", "Keep")]);
+        vim_keys(&mut app, &mut b, "gV~");
+        assert_eq!(app.cell_input("A1"), "aBC");
+        assert_eq!(app.cell_input("A2"), "");
+        assert_eq!(app.cell_input("A3"), "Def");
+        assert_eq!(app.cell_input("B1"), "Keep");
+    }
+
+    /// A jump that collapses the selection (`'a` back to a mark) closes
+    /// visual mode with it, so the badge stops reading VISUAL and the
+    /// next motion is a plain move.
+    #[test]
+    fn vim_a_jump_closes_visual_mode() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "ma");
+        vim_keys(&mut app, &mut b, "jvl");
+        assert!(app.view().selection_is_range);
+        vim_keys(&mut app, &mut b, "'a");
+        assert_eq!(app.cursor().a1(), "A1");
+        assert!(!app.view().selection_is_range, "the jump closed VISUAL");
+        vim_keys(&mut app, &mut b, "j");
+        assert_eq!(app.grid.selection_bounds(), (1, 0, 1, 0));
     }
 }

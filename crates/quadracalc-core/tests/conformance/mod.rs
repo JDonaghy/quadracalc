@@ -1905,3 +1905,66 @@ pub fn vim_macro_records_and_replays<D: ConformanceDriver>(d: &mut D) {
         "the macro's replay should have typed a second \"Hi\", not just left the first on screen"
     );
 }
+
+/// Vim visual modes over the grid: `v` opens a cell-range selection
+/// that widens as the cursor moves, `V` re-shapes it to whole rows, and
+/// an operator (`y`) runs over it and closes it again — through the
+/// status bar's own `VISUAL` badge and `top:bottom` selection label —
+/// and a visual `d` fills the register `P` puts back from.
+/// The other operators and `Ctrl-v`/`gV`/`o`/`:` are unit-tested on
+/// `CalcApp` directly instead (`crate::app::tests::vim_*`,
+/// `crate::vim::tests`), since they don't touch anything screen-shaped
+/// beyond what this scenario already covers. Needs a blank
+/// `CalcApp::new()` with `CalcApp::set_keymap(Keymap::Vim)` as its
+/// fixture, same reason `vim_counts_and_command_line_goto` does.
+pub fn vim_visual_modes_select_and_operate_on_the_grid<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    assert!(d.screen_has("NORMAL"));
+    d.type_text("v");
+    assert!(
+        d.screen_has("VISUAL"),
+        "v should open a visual selection immediately, even before any motion widens it"
+    );
+    d.type_text("ll");
+    assert!(
+        d.screen_has("A1:C1"),
+        "ll should widen the selection two cells right, to A1:C1"
+    );
+
+    // `V` re-shapes the open selection to span every column of its
+    // rows — the grid is 50 columns wide, so row 1 reads A1:AX1.
+    d.type_text("V");
+    assert!(
+        d.screen_has("A1:AX1"),
+        "V should widen the selection to the whole row"
+    );
+
+    // Escape closes the selection without touching any cell.
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(d.screen_has("NORMAL"));
+    assert!(!d.screen_has("VISUAL"), "Escape should close the selection");
+
+    // `y` runs over a fresh selection and closes it the same way, on
+    // its own cell rather than Escape's. `0` first returns to column A,
+    // since the earlier `ll` left the cursor at C1.
+    d.type_text("0vly");
+    assert!(
+        !d.screen_has("VISUAL"),
+        "y should close the selection it ran over"
+    );
+    assert!(d.screen_has("NORMAL"));
+
+    // A visual `d` keeps what it cleared in the unnamed register, the
+    // same register `dd`/`yy` fill, so `P` puts it back.
+    d.type_text("cHey");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(d.screen_has("Hey"));
+    d.type_text("kvd");
+    assert!(!d.screen_has("Hey"), "a visual d should clear the cell");
+    d.type_text("P");
+    assert!(
+        d.screen_has("Hey"),
+        "P should put the visually deleted cell back from the register"
+    );
+}

@@ -1,13 +1,13 @@
-//! Vim keymap, normal mode over the grid.
+//! Vim keymap, normal and visual mode over the grid.
 //!
 //! Two halves, both display-free so they unit-test without a backend:
 //!
 //! - [`VimState::feed`] turns one key press into at most one
 //!   [`VimCommand`], keeping vim's own multi-key state (a count prefix,
-//!   a pending `g`/`m`/`'`/`f`/`F`, the `:` command line) between
-//!   presses. `None` means "not a vim key": the caller falls through to
-//!   the rest of its own key handling (Shift+arrow selection, Ctrl+S,
-//!   F2, …).
+//!   a pending `g`/`m`/`'`/`f`/`F`, the `:` command line, and which
+//!   [`Visual`] shape — if any — is open) between presses. `None` means
+//!   "not a vim key": the caller falls through to the rest of its own
+//!   key handling (Shift+arrow selection, Ctrl+S, F2, …).
 //! - [`resolve`] turns a [`Motion`] plus its count into the cell the
 //!   cursor lands on, against a [`MotionCtx`] snapshot of the sheet (its
 //!   bounds, the visible rows and, for the data-aware motions, the used
@@ -17,6 +17,21 @@
 //! (`CalcApp::apply_vim_command`), reading the engine only through its
 //! command surface (`sheet.read`, `formulas.tracePrecedents`, the sheet
 //! switching commands).
+//!
+//! Visual mode (`v`/`V`/`Ctrl-v`/`gV`) is just vim's own name for a
+//! grid range selection, so it's built on the `CellGrid` selection
+//! `CalcApp` already carries (cursor + `selection_anchor`) rather than
+//! a parallel copy of it: entering a shape widens that pair to match
+//! (`v` leaves it alone, `V` snaps it to every column of the anchor's
+//! and cursor's rows, `Ctrl-v`/`gV` to every row of their columns), and
+//! every motion while a shape is open re-widens it the same way after
+//! moving the cursor. [`VimState`] remembers *which* shape is open, in
+//! [`VimState::visual`], plus — only for `V`/`Ctrl-v`/`gV`, where the
+//! widening pins one axis of `cursor`/`selection_anchor` to the
+//! sheet's own edge — the real, unwidened `(anchor, cursor)` pair in
+//! [`VimState::logical`], so `CalcApp` can still resolve the next
+//! motion, scroll the view and report the active cell against where
+//! the user actually is rather than that edge.
 //!
 //! GUI shortcut conventions: vim only ever claims plain keys and
 //! `Ctrl`-chords, never `Cmd` or `Alt`, so on macOS every `Cmd` shortcut
@@ -65,6 +80,17 @@
 //! just the `c` that opened it; `CalcApp` is also what appends each
 //! keystroke to the recording, since the edit ones never reach
 //! [`VimState::feed`] at all.
+//!
+//! `Ctrl-v` never reaches this module on TUI, GTK or Windows: quadraui's
+//! runtime turns it into `UiEvent::ClipboardPaste` before
+//! `CalcApp::handle` runs (see `feed_ctrl`'s `Ctrl-v` arm). `gV` is the
+//! route to [`Visual::Block`] there.
+//!
+//! In visual mode `y`/`d`/`x`/`c` fill the same registers `yy`/`dd`
+//! do (`"a` names one): `V` captures whole rows and `d` deletes them
+//! structurally like `dd`; `Ctrl-v`/`gV` captures whole columns and
+//! `d` deletes them like `dc`; `v` captures a block of cells and `d`
+//! clears them in place, the way `x` does.
 
 use std::collections::HashMap;
 
@@ -179,6 +205,34 @@ impl Motion {
     }
 }
 
+/// Which shape a visual selection takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visual {
+    /// `v`: an ordinary cell-by-cell range, same shape as Shift+arrow.
+    Char,
+    /// `V`: every column of the selected rows.
+    Line,
+    /// `Ctrl-v`/`gV`: every row of the selected columns.
+    Block,
+}
+
+/// `y`/`d`/`x`/`c`/`~`/`>` run over a visual selection, then close it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VisualOp {
+    /// `y`: copy to the clipboard.
+    Yank,
+    /// `d`/`x`: clear the selection's contents.
+    Delete,
+    /// `c`: clear the selection's contents, then open an edit on its
+    /// top-left cell (vim's own "delete and start typing").
+    Change,
+    /// `~`: swap upper/lower case in every selected cell's text,
+    /// leaving formula and non-text cells untouched.
+    ToggleCase,
+    /// `>`: Excel's Fill Right, from the selection's left column.
+    FillRight,
+}
+
 /// What one key press asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VimCommand {
@@ -269,6 +323,28 @@ pub(crate) enum VimCommand {
         register: char,
         count: Option<usize>,
     },
+    /// `v`/`V`/`Ctrl-v`/`gV`: [`VimState::visual`]'s new value after
+    /// that key — `Some(kind)` to open a selection of `kind` or switch
+    /// the open one to it, `None` when the same key pressed again while
+    /// it's already that shape just closed it. `VimState` has already
+    /// applied this to its own `visual` field by the time this reaches
+    /// `CalcApp`; the command only tells it to catch the grid's own
+    /// selection up to match.
+    ToggleVisual(Option<Visual>),
+    /// `o` inside a visual selection: swap which corner the cursor sits
+    /// on with the anchor.
+    SwapVisualCorners,
+    /// `y`/`d`/`x`/`c`/`~`/`>` inside a visual selection of shape
+    /// `kind`, with the register a `"` prefix named, if any.
+    VisualOperator {
+        op: VisualOp,
+        kind: Visual,
+        register: Option<char>,
+    },
+    /// Escape while a visual selection is open, or the `:` command line
+    /// it opened emptied out without ever hitting Enter: close it
+    /// without running an operator.
+    ExitVisual,
     /// The key was vim's, but only changed pending state (a count digit,
     /// a `g` prefix, command-line typing) or was deliberately swallowed
     /// (an unmapped letter must not start a cell edit in normal mode).
@@ -276,12 +352,16 @@ pub(crate) enum VimCommand {
 }
 
 /// Which direction a line-wise operator or register payload runs: `dd`
-/// is [`Axis::Rows`], `dc` (this app's own column-delete convention,
-/// see the module doc) is [`Axis::Cols`].
+/// and `V` are [`Axis::Rows`], `dc` (this app's own column-delete
+/// convention, see the module doc) and `Ctrl-v`/`gV` are
+/// [`Axis::Cols`]. A `v` selection is [`Axis::Cells`]: a block of cells
+/// with no whole line behind it, cleared in place rather than deleted
+/// and pasted over existing cells rather than inserted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Axis {
     Rows,
     Cols,
+    Cells,
 }
 
 /// What a register holds after a yank/delete: which lines it came from
@@ -457,6 +537,21 @@ pub(crate) struct VimState {
     last_macro: Option<char>,
     /// What `.` replays.
     pub(crate) last_change: Option<LastChange>,
+    /// The open visual selection's shape, if any — see this module's
+    /// own top doc for why that's all this tracks; the selection itself
+    /// stays `CalcApp`'s `CellGrid` cursor/`selection_anchor`.
+    pub(crate) visual: Option<Visual>,
+    /// The real, unwidened `(anchor, cursor)` pair while `visual` is
+    /// [`Visual::Line`] or [`Visual::Block`] — see this module's own top
+    /// doc. `CellGrid` has only one `cursor` field, and widening pins
+    /// one of its axes to the sheet's edge (row 9,999, column AX, …) to
+    /// paint the whole-row/whole-column highlight, so that field alone
+    /// can no longer answer "where is the user" for resolving the next
+    /// motion, scrolling the view, or the active-cell address. `None`
+    /// whenever `visual` is `None` or [`Visual::Char`] (which never
+    /// widens anything), where `CellGrid`'s own cursor already is the
+    /// real position.
+    pub(crate) logical: Option<((usize, usize), (usize, usize))>,
 }
 
 impl VimState {
@@ -564,6 +659,18 @@ impl VimState {
         Some(VimCommand::Motion { motion, count })
     }
 
+    /// `v`/`V`/`Ctrl-v`/`gV`: flips [`Self::visual`] to `kind` — closing
+    /// it instead when `kind` is already the open shape, same as vim's
+    /// own "press the same visual key twice" rule.
+    fn toggle_visual(&mut self, kind: Visual) -> VimCommand {
+        self.visual = if self.visual == Some(kind) {
+            None
+        } else {
+            Some(kind)
+        };
+        VimCommand::ToggleVisual(self.visual)
+    }
+
     /// Feed one key press. `None` means vim doesn't own this key and
     /// the caller should handle it as it would without vim — any half-
     /// typed command is dropped in that case.
@@ -597,9 +704,17 @@ impl VimState {
             Key::Named(NamedKey::Backspace) => {
                 if line.pop().is_none() {
                     self.cmdline = None;
+                    if self.visual.take().is_some() {
+                        return VimCommand::ExitVisual;
+                    }
                 }
             }
-            Key::Named(NamedKey::Escape) => self.cmdline = None,
+            Key::Named(NamedKey::Escape) => {
+                self.cmdline = None;
+                if self.visual.take().is_some() {
+                    return VimCommand::ExitVisual;
+                }
+            }
             Key::Named(NamedKey::Enter) => {
                 let line = self.cmdline.take().unwrap_or_default();
                 return VimCommand::Execute(line);
@@ -639,6 +754,15 @@ impl VimState {
                 let n = self.take_count();
                 return Some(VimCommand::Decrement { count: n });
             }
+            // quadraui's runtime turns Ctrl-V into `UiEvent::ClipboardPaste`
+            // before `CalcApp::handle` runs on every backend whose paste
+            // modifier is `Ctrl` (TUI, GTK, Windows), so this arm only
+            // fires on macOS and in direct `feed` calls; `gV` is the
+            // route to `Visual::Block` everywhere else.
+            Key::Char('v' | 'V') => {
+                self.reset();
+                return Some(self.toggle_visual(Visual::Block));
+            }
             Key::Named(NamedKey::Up) => Motion::EdgeUp,
             Key::Named(NamedKey::Down) => Motion::EdgeDown,
             Key::Named(NamedKey::Left) => Motion::EdgeLeft,
@@ -667,6 +791,11 @@ impl VimState {
                 let n = self.take_count().unwrap_or(1);
                 return Some(VimCommand::JumpNewer(n));
             }
+            NamedKey::Escape if self.visual.is_some() => {
+                self.visual = None;
+                self.reset();
+                return Some(VimCommand::ExitVisual);
+            }
             NamedKey::Escape if self.count.is_some() || self.prefix != Prefix::None => {
                 self.reset();
                 return Some(VimCommand::Pending);
@@ -692,6 +821,7 @@ impl VimState {
                     't' => VimCommand::NextSheet(count),
                     'T' => VimCommand::PreviousSheet(count.unwrap_or(1)),
                     'd' => VimCommand::GoToPrecedent,
+                    'V' => self.toggle_visual(Visual::Block),
                     _ => VimCommand::Pending,
                 };
             }
@@ -801,6 +931,48 @@ impl VimState {
             self.count = Some(n.min(MAX_COUNT));
             return VimCommand::Pending;
         }
+        // `v`/`V` always toggle a visual shape, whether or not one is
+        // already open (switching shape in place, or closing it when
+        // the same key repeats) — `Ctrl-v`/`gV` do the same for
+        // `Visual::Block`, in `feed_ctrl`/above.
+        if c == 'v' {
+            self.reset();
+            return self.toggle_visual(Visual::Char);
+        }
+        if c == 'V' {
+            self.reset();
+            return self.toggle_visual(Visual::Line);
+        }
+        // With a visual selection open, these keys act on it instead of
+        // their normal-mode meanings (`dd`, `x`, `yy`, `o`, …). A `"a`
+        // typed first names the register `y`/`d`/`x`/`c` fill.
+        if let Some(kind) = self.visual {
+            if c == 'o' || c == 'O' {
+                self.reset();
+                return VimCommand::SwapVisualCorners;
+            }
+            let op = match c {
+                'y' => Some(VisualOp::Yank),
+                'd' | 'x' => Some(VisualOp::Delete),
+                'c' => Some(VisualOp::Change),
+                '~' => Some(VisualOp::ToggleCase),
+                '>' => Some(VisualOp::FillRight),
+                _ => None,
+            };
+            if let Some(op) = op {
+                let register = self.take_register();
+                self.visual = None;
+                self.reset();
+                return VimCommand::VisualOperator { op, kind, register };
+            }
+            // Normal-mode edits at the cursor cell (`p`, `u`, `.`) have no
+            // visual meaning here; swallow them rather than run them
+            // under an open selection.
+            if matches!(c, 'p' | 'P' | 'u' | 'U' | '.') {
+                self.reset();
+                return VimCommand::Pending;
+            }
+        }
         let motion = match c {
             'h' => Motion::Left,
             'l' => Motion::Right,
@@ -842,8 +1014,12 @@ impl VimState {
                 return VimCommand::Pending;
             }
             ':' => {
+                // Vim's own convention: `:` from a visual selection
+                // pre-fills the range it covers, so the command line
+                // reads `:'<,'>` the moment it opens.
+                let line = if self.visual.is_some() { "'<,'>" } else { "" };
                 self.reset();
-                self.cmdline = Some(String::new());
+                self.cmdline = Some(line.to_string());
                 return VimCommand::Pending;
             }
             'x' => {
@@ -1241,6 +1417,48 @@ fn edge(
             None => return at,
         }
     }
+}
+
+/// Reshape a visual selection's `(anchor, cursor)` corners to match
+/// `kind`: [`Visual::Char`] leaves them alone, [`Visual::Line`] widens
+/// them to every column of the two rows, [`Visual::Block`] to every row
+/// of the two columns. Called both when the shape itself changes
+/// (`v`/`V`/`Ctrl-v`/`gV` pressed again) and after every motion while a
+/// shape is open — in the latter case `anchor` is the pair's own
+/// *already-widened* previous value, so the axis each shape doesn't
+/// touch (`Line`'s rows, `Block`'s columns) carries forward unchanged
+/// across repeated motions instead of collapsing back to one row/
+/// column each time.
+pub(crate) fn shape_visual_selection(
+    kind: Visual,
+    anchor: (usize, usize),
+    cursor: (usize, usize),
+    row_count: usize,
+    col_count: usize,
+) -> ((usize, usize), (usize, usize)) {
+    match kind {
+        Visual::Char => (anchor, cursor),
+        Visual::Line => ((anchor.0, 0), (cursor.0, col_count.saturating_sub(1))),
+        Visual::Block => ((0, anchor.1), (row_count.saturating_sub(1), cursor.1)),
+    }
+}
+
+/// `~`'s per-character case swap, applied to a whole cell's text rather
+/// than one character under the cursor: every letter flips between
+/// upper and lower case, everything else (digits, punctuation,
+/// whitespace) is left alone.
+pub(crate) fn toggle_case(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_uppercase() {
+                c.to_lowercase().collect::<Vec<_>>()
+            } else if c.is_lowercase() {
+                c.to_uppercase().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 /// What a `:` command line asks for.
@@ -1800,5 +2018,188 @@ mod tests {
         };
         assert_eq!(clipped.line_count, 3);
         assert_eq!(clipped.rows.len(), 1);
+    }
+
+    #[test]
+    fn v_opens_a_char_visual_selection_and_closes_on_repeat() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "v"),
+            VimCommand::ToggleVisual(Some(Visual::Char))
+        );
+        assert_eq!(s.visual, Some(Visual::Char));
+        assert_eq!(last(&mut s, "v"), VimCommand::ToggleVisual(None));
+        assert_eq!(s.visual, None);
+    }
+
+    #[test]
+    fn upper_case_v_and_ctrl_v_open_line_and_block_shapes() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "V"),
+            VimCommand::ToggleVisual(Some(Visual::Line))
+        );
+        assert_eq!(s.visual, Some(Visual::Line));
+        // Switching shape in place (V -> Ctrl-v) keeps the selection
+        // open under the new shape rather than closing it.
+        assert_eq!(
+            s.feed(&Key::Char('v'), &ctrl()),
+            Some(VimCommand::ToggleVisual(Some(Visual::Block)))
+        );
+        assert_eq!(s.visual, Some(Visual::Block));
+    }
+
+    #[test]
+    fn g_v_opens_block_visual_same_as_ctrl_v() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "gV"),
+            VimCommand::ToggleVisual(Some(Visual::Block))
+        );
+        assert_eq!(s.visual, Some(Visual::Block));
+    }
+
+    #[test]
+    fn visual_operators_replace_the_normal_mode_bindings() {
+        let mut s = VimState::default();
+        // Outside visual mode these keep their normal-mode meanings:
+        // `y`/`d` wait for a second key, `o` inserts a row.
+        assert_eq!(last(&mut s, "y"), VimCommand::Pending);
+        assert_eq!(s.pending_display(), "y");
+        s.feed(&Key::Named(NamedKey::Escape), &Modifiers::default());
+        assert_eq!(last(&mut s, "o"), VimCommand::InsertRowBelow);
+        assert_eq!(last(&mut s, "x"), VimCommand::ClearCells { count: None });
+
+        let op = |op, kind| VimCommand::VisualOperator {
+            op,
+            kind,
+            register: None,
+        };
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, "y"), op(VisualOp::Yank, Visual::Char));
+        // The operator closed the selection it ran over.
+        assert_eq!(s.visual, None);
+
+        press(&mut s, "V");
+        assert_eq!(last(&mut s, "d"), op(VisualOp::Delete, Visual::Line));
+        press(&mut s, "gV");
+        assert_eq!(last(&mut s, "x"), op(VisualOp::Delete, Visual::Block));
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, "c"), op(VisualOp::Change, Visual::Char));
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, "~"), op(VisualOp::ToggleCase, Visual::Char));
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, ">"), op(VisualOp::FillRight, Visual::Char));
+
+        // `p` under an open selection is swallowed, not a paste.
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, "p"), VimCommand::Pending);
+        assert_eq!(s.visual, Some(Visual::Char));
+    }
+
+    #[test]
+    fn a_named_register_reaches_the_visual_operator() {
+        let mut s = VimState::default();
+        press(&mut s, "V");
+        assert_eq!(
+            last(&mut s, "\"ay"),
+            VimCommand::VisualOperator {
+                op: VisualOp::Yank,
+                kind: Visual::Line,
+                register: Some('a'),
+            }
+        );
+    }
+
+    #[test]
+    fn o_swaps_corners_without_closing_the_selection() {
+        let mut s = VimState::default();
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, "o"), VimCommand::SwapVisualCorners);
+        assert_eq!(s.visual, Some(Visual::Char));
+    }
+
+    #[test]
+    fn escape_closes_a_visual_selection_without_an_operator() {
+        let mut s = VimState::default();
+        press(&mut s, "v");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Escape), &Modifiers::default()),
+            Some(VimCommand::ExitVisual)
+        );
+        assert_eq!(s.visual, None);
+    }
+
+    #[test]
+    fn colon_from_visual_prefills_the_range() {
+        let mut s = VimState::default();
+        press(&mut s, "v");
+        press(&mut s, ":");
+        assert_eq!(s.pending_display(), ":'<,'>");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Enter), &Modifiers::default()),
+            Some(VimCommand::Execute("'<,'>".into()))
+        );
+        // Closing the visual selection once that `Execute` actually runs
+        // is `CalcApp::apply_vim_command`'s job (it needs to know what
+        // the line parsed to first) — `VimState` on its own leaves
+        // `visual` as it was, same as every other command it hands off.
+        assert_eq!(s.visual, Some(Visual::Char));
+
+        // A `:` opened from outside visual mode still has no prefix.
+        s.visual = None;
+        press(&mut s, ":");
+        assert_eq!(s.pending_display(), ":");
+    }
+
+    #[test]
+    fn backspacing_the_colon_prefix_to_empty_closes_the_selection_too() {
+        let mut s = VimState::default();
+        press(&mut s, "v");
+        press(&mut s, ":");
+        // "'<,'>" is five characters; the sixth backspace empties the
+        // line and should also close the visual selection it opened
+        // from.
+        let mut last = VimCommand::Pending;
+        for _ in 0..6 {
+            last = s
+                .feed(&Key::Named(NamedKey::Backspace), &Modifiers::default())
+                .expect("Backspace is always vim's while the command line is open");
+        }
+        assert_eq!(last, VimCommand::ExitVisual);
+        assert_eq!(s.visual, None);
+        assert_eq!(s.pending_display(), "");
+    }
+
+    #[test]
+    fn shape_visual_selection_widens_to_whole_rows_or_columns() {
+        // Char leaves the pair alone.
+        assert_eq!(
+            shape_visual_selection(Visual::Char, (2, 3), (5, 1), 100, 20),
+            ((2, 3), (5, 1))
+        );
+        // Line spans every column of the two rows, and a repeated call
+        // with the already-widened anchor keeps the same start row.
+        let (anchor, cursor) = shape_visual_selection(Visual::Line, (2, 3), (5, 1), 100, 20);
+        assert_eq!((anchor, cursor), ((2, 0), (5, 19)));
+        assert_eq!(
+            shape_visual_selection(Visual::Line, anchor, (6, 1), 100, 20),
+            ((2, 0), (6, 19))
+        );
+        // Block spans every row of the two columns, same "repeated call
+        // keeps the start column" shape.
+        let (anchor, cursor) = shape_visual_selection(Visual::Block, (2, 3), (5, 1), 100, 20);
+        assert_eq!((anchor, cursor), ((0, 3), (99, 1)));
+        assert_eq!(
+            shape_visual_selection(Visual::Block, anchor, (5, 4), 100, 20),
+            ((0, 3), (99, 4))
+        );
+    }
+
+    #[test]
+    fn toggle_case_flips_letters_and_leaves_everything_else() {
+        assert_eq!(toggle_case("Hello World 123!"), "hELLO wORLD 123!");
+        assert_eq!(toggle_case(""), "");
+        assert_eq!(toggle_case("Already Mixed"), "aLREADY mIXED");
     }
 }
