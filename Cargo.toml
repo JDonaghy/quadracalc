@@ -11,14 +11,18 @@ repository = "https://github.com/JDonaghy/quadracalc"
 publish = false
 
 [workspace.dependencies]
-# quadraui is on the published crates.io release now that v0.21.0 has
-# shipped (0.19.0's `quadraui-editor` decoupling and `DataTableEvent::
-# ColumnResized` payload change, and 0.20.0's styling/codicon/toolbar-
-# polish additions — neither release touches an API quadracalc calls).
+# quadraui is on the published crates.io release now that v0.23.0 has
+# shipped (0.22.0's file-icon/thumbnail backend coverage, macOS
+# single-instance support and `TreeTableController` extend-selection
+# argument; 0.23.0's ex-core cell/row address domains, `CellGrid::
+# edit_keymap`, the `:map`/`:unmap` mapping table and `EditorWidget`'s
+# keymap-neutral undo/redo/cut/copy/paste — none of it touches an API
+# quadracalc calls yet; the parked vim-keymap rows this bump unblocks
+# are their own follow-on issues).
 # `quadraui-mcp` is workspace-internal tooling that is `publish = false`
 # forever (see its own Cargo.toml doc comment), so it can never take a
 # `version` requirement and stays pinned by git rev — re-pinned here to
-# the `v0.21.0` tag commit, i.e. the same code as the crates.io release.
+# the 0.23.0 promotion commit, i.e. the same code as the crates.io release.
 # That by itself would leave two distinct `quadraui` packages in the
 # graph (one from crates.io, one pulled in transitively via
 # `quadraui-mcp`'s own `quadraui = { path = "../quadraui" }`), which
@@ -28,7 +32,7 @@ publish = false
 # duplicate `quadraui` entries). Drop the `[patch]` only once
 # `quadraui-mcp` itself is ever published and can take a plain
 # `version` requirement too.
-quadraui = { version = "0.21.0", default-features = false }
+quadraui = { version = "0.23.0", default-features = false }
 # The MCP server that turns a running quadraui app's backend-neutral
 # control channel into stdio/Unix-socket `snapshot`/`act`/`key`/`type`
 # tools, plus one tool per app-defined Level 2 command (see
@@ -36,7 +40,7 @@ quadraui = { version = "0.21.0", default-features = false }
 # so it stays pinned by git rev — see the `quadraui` entry's comment
 # above for why that rev must match the `quadraui` release in use, and
 # for the `[patch]` that keeps them as one package.
-quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "37e298f0678bd73db466404eeac4d24d3ab5818f" }
+quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "b491f58d22e7d57ec5e1b906a0ee13bf06be8928" }
 # GridCraft's engine, used unchanged and pinned by full SHA. Never fork it;
 # upstream any fix to storytold/gridcraft instead. Re-pinned to
 # storytold/gridcraft main as of 2026-12-10 (#117's follow-up to #113's
@@ -54,7 +58,7 @@ quadracalc-core = { path = "crates/quadracalc-core" }
 # Cargo would treat that as a second, distinct `quadraui` package from the
 # crates.io one used directly above, and any boundary passing a `quadraui`
 # type into `quadraui-mcp` would fail to type-check. This collapses both
-# onto the single crates.io `0.21.0` package. `cargo tree -d` should show
+# onto the single crates.io `0.23.0` package. `cargo tree -d` should show
 # no duplicate `quadraui` entries.
 [patch."https://github.com/JDonaghy/quadraui"]
-quadraui = { version = "0.21.0" }
+quadraui = { version = "0.23.0" }
