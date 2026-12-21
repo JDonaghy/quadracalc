@@ -42,7 +42,8 @@ pub(crate) use quadraui::app::quadraui_editor::{MapMode, MappingTable, Resolutio
 /// The command id that opens the `:Keymaps` buffer — quadraui's own
 /// shared name for it, so a mapping like `a <A-k> :keymaps.edit` means
 /// the same thing in every quadraui app.
-pub const KEYMAPS_EDIT: &str = quadraui::app::quadraui_editor::keymap::mapping::KEYMAPS_EDIT_COMMAND;
+pub const KEYMAPS_EDIT: &str =
+    quadraui::app::quadraui_editor::keymap::mapping::KEYMAPS_EDIT_COMMAND;
 
 /// What one key press in the [`KeymapsBuffer`] asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]

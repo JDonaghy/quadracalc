@@ -4281,7 +4281,12 @@ impl CalcApp {
         let title_h = backend.line_height().max(1.0).min(bottom - top);
         (
             Rect::new(0.0, top, vp.width, title_h),
-            Rect::new(0.0, top + title_h, vp.width, (bottom - top - title_h).max(0.0)),
+            Rect::new(
+                0.0,
+                top + title_h,
+                vp.width,
+                (bottom - top - title_h).max(0.0),
+            ),
         )
     }
 
@@ -9497,14 +9502,21 @@ mod tests {
         let (mut app, mut b) = vim_app();
         vim_ex(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
         vim_ex(&mut app, &mut b, "Keymaps");
-        let buffer = app.keymaps_buffer.as_ref().expect(":Keymaps opens the buffer");
+        let buffer = app
+            .keymaps_buffer
+            .as_ref()
+            .expect(":Keymaps opens the buffer");
         assert!(buffer.is_vim());
         assert!(buffer.text().contains("<F4>"), "{:?}", buffer.text());
 
         vim_keys(&mut app, &mut b, "dd:w");
         press(&mut app, &mut b, NamedKey::Enter);
         assert!(app.error.is_none(), "{:?}", app.error);
-        assert!(app.mappings.lines().is_empty(), "{:?}", app.mappings.lines());
+        assert!(
+            app.mappings.lines().is_empty(),
+            "{:?}",
+            app.mappings.lines()
+        );
         assert!(app.keymaps_buffer.is_some(), ":w keeps the buffer open");
 
         vim_keys(&mut app, &mut b, ":q");
