@@ -33,6 +33,18 @@ publish = false
 # `quadraui-mcp` itself is ever published and can take a plain
 # `version` requirement too.
 quadraui = { version = "0.23.0", default-features = false }
+# `quadraui`'s own dependency, pinned to the same requirement it carries
+# (`quadraui-editor`'s `Cargo.toml`): `quadraui::app::quadraui_editor`'s
+# `MappingTable`/`Mapping`/`Rhs`/`Resolution` (issue #140's shared
+# `:map`/`:unmap` table) hand back `quadraui_text::Key`/`Modifiers`, which
+# this crate can't name without its own direct dependency on the crate
+# that defines them — Rust's extern prelude only reaches crates listed
+# here, not ones only pulled in transitively through `quadraui`. The
+# `From` conversions between `quadraui::{Key,Modifiers}` and
+# `quadraui_text::{Key,Modifiers}` already live in `quadraui` itself (its
+# `EditorWidget` needs the same boundary), so no conversion code of this
+# crate's own is needed here — just `.into()` at the edge.
+quadraui-text = { version = "0.1.0" }
 # The MCP server that turns a running quadraui app's backend-neutral
 # control channel into stdio/Unix-socket `snapshot`/`act`/`key`/`type`
 # tools, plus one tool per app-defined Level 2 command (see

@@ -624,3 +624,11 @@ fn tui_vim_command_line_runs_ex_commands_and_omnibar() {
     let mut driver = TuiDriver::new(app, 80, 24);
     scenarios::vim_command_line_runs_ex_commands_and_omnibar(&mut driver);
 }
+
+#[test]
+fn tui_user_mapping_runs_a_command_and_unmap_clears_it() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = TuiDriver::new(app, 80, 20);
+    scenarios::user_mapping_runs_a_command_and_unmap_clears_it(&mut driver);
+}

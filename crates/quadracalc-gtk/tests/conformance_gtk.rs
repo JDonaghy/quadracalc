@@ -391,3 +391,11 @@ fn gtk_vim_command_line_runs_ex_commands_and_omnibar() {
     let mut driver = GtkDriver::new(app, W, H);
     scenarios::vim_command_line_runs_ex_commands_and_omnibar(&mut driver);
 }
+
+#[test]
+fn gtk_user_mapping_runs_a_command_and_unmap_clears_it() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = GtkDriver::new(app, W, H);
+    scenarios::user_mapping_runs_a_command_and_unmap_clears_it(&mut driver);
+}

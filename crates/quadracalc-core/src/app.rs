@@ -42,6 +42,7 @@ use quadraui::{
     TabBar, TabBarHit, TextField, Toolbar, ToolbarButton, ToolbarHit, ToolbarHoverTracker,
     ToolbarItemKind, ToolbarLayout, UiEvent, WidgetId, resolve_bar_height,
 };
+use quadraui_text::{Key as TextKey, Modifiers as TextModifiers};
 use serde_json::{Value, json};
 
 use crate::action::Action;
@@ -66,6 +67,7 @@ use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
 use crate::ui_requests;
+use crate::user_keymaps::{self, MapMode, MappingTable, Resolution, Rhs};
 use crate::vim::{
     self, Axis, CmdLine, LastChange, Location, Motion, MotionCtx, Occupancy, RegisterSnapshot,
     VimCommand, VimState, Visual, VisualOp,
@@ -239,6 +241,37 @@ pub struct CalcApp {
     /// level) can do before `Self::vim_play_macro` gives up, not just
     /// how deep it can nest.
     vim_macro_keys_left: usize,
+    /// User key mappings (`:map`/`:unmap`, issue #140) — quadraui's own
+    /// shared table (`crate::user_keymaps`' own module doc), resolved
+    /// against every grid key press (`Self::route_to_user_mappings`)
+    /// ahead of `Self::route_to_vim`/`Self::keymap`, the same "mappings
+    /// win over the active keymap" precedence `quadraui::app::
+    /// EditorWidget::dispatch_key` follows. Empty (`Self::new`'s own
+    /// default) means every key behaves exactly as if this table didn't
+    /// exist at all — see `Self::route_to_user_mappings`'s own doc.
+    mappings: MappingTable,
+    /// Where `:map`/`:unmap` persist `mappings` — `None` (`Self::new`'s
+    /// own default) disables persistence entirely, same "explicit
+    /// opt-in" shape as `recent_store`. Each of this workspace's four
+    /// binaries calls `Self::set_user_mappings_path` once at startup
+    /// with `Self::default_user_mappings_path`.
+    user_mappings_path: Option<std::path::PathBuf>,
+    /// A growing chord of keys not yet resolved against `mappings` —
+    /// `Self::route_to_user_mappings`'s own doc.
+    pending_mapping_keys: Vec<(TextKey, TextModifiers)>,
+    /// The [`MapMode`] `pending_mapping_keys` was buffered under.
+    /// `Self::route_to_user_mappings` clears both (and restarts from
+    /// just the newest key) whenever the active mode has changed since
+    /// the last one, so a mapping can never span, say, leaving an edit.
+    pending_mapping_mode: Option<MapMode>,
+    /// Set for the duration of a mapping's own `Rhs::Keys` replay, or of
+    /// replaying a buffered chord that turned out to match nothing
+    /// (`Self::route_to_user_mappings`'s `Resolution::None` arm) —
+    /// `Self::dispatch_key_bypassing_mappings`'s own guard, so neither
+    /// kind of replay can resolve into a second mapping (the same
+    /// `nnoremap`-only rule `quadraui_editor::keymap::mapping`'s own
+    /// module doc describes for why `Rhs::Keys` itself never recurses).
+    bypassing_user_mappings: bool,
     /// Which ribbon tab's `Toolbar` `render` paints below the tab strip
     /// — `None` until the user clicks a different tab, same shape as
     /// `ribbon_visible`. `Self::resolved_ribbon_active_tab` is the one
@@ -586,6 +619,11 @@ impl CalcApp {
             vim_pending_change: false,
             vim_macro_depth: 0,
             vim_macro_keys_left: 0,
+            mappings: MappingTable::new(),
+            user_mappings_path: None,
+            pending_mapping_keys: Vec::new(),
+            pending_mapping_mode: None,
+            bypassing_user_mappings: false,
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
             ribbon_focus: None,
@@ -659,6 +697,44 @@ impl CalcApp {
     /// `setup`/`handle` call.
     pub fn load_keymap_setting(path: Option<&std::path::Path>) -> Keymap {
         keymap::load_keymap_setting(path)
+    }
+
+    /// Replace the whole user key-mapping table (`:map`/`:unmap`, issue
+    /// #140) — `Self::new`'s own default is empty. Each binary's
+    /// `main()` calls this once at startup with
+    /// [`Self::load_user_mappings`]'s own result for
+    /// [`Self::default_user_mappings_path`], before the first `setup`/
+    /// `handle` call, the same "each binary opts in explicitly" shape
+    /// [`Self::set_keymap`] already follows.
+    pub fn set_mappings(&mut self, mappings: MappingTable) {
+        self.mappings = mappings;
+    }
+
+    /// Point where `:map`/`:unmap` persist the table — `None`
+    /// (`Self::new`'s own default) disables persistence entirely, the
+    /// same "explicit opt-in" shape as [`Self::set_recent_store_path`].
+    /// Each binary's `main()` calls this once at startup too, with the
+    /// same path it passed to [`Self::load_user_mappings`].
+    pub fn set_user_mappings_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.user_mappings_path = path;
+    }
+
+    /// The real user-mappings store path — under this app's own config
+    /// directory (see [`user_keymaps::default_user_mappings_path`]'s
+    /// own doc). Not read by [`Self::new`] automatically, same
+    /// "explicit opt-in" shape as [`Self::default_recent_store_path`].
+    pub fn default_user_mappings_path() -> Option<std::path::PathBuf> {
+        user_keymaps::default_user_mappings_path()
+    }
+
+    /// Every mapping persisted at `path` — an empty table on anything
+    /// missing, unreadable or unparsable (see
+    /// [`user_keymaps::load_user_mappings`]'s own doc). Each binary's
+    /// `main()` calls this once, with
+    /// [`Self::default_user_mappings_path`]'s own result, and hands
+    /// what it gets back to [`Self::set_mappings`].
+    pub fn load_user_mappings(path: Option<&std::path::Path>) -> MappingTable {
+        user_keymaps::load_user_mappings(path)
     }
 
     /// A workbook with a sample sheet worth a first look: a frozen label
@@ -3301,6 +3377,22 @@ impl AppLogic for CalcApp {
         if matches!(event, UiEvent::WindowClose) {
             return self.request_quit(backend);
         }
+        // User key mappings (`:map`/`:unmap`, issue #140) win over
+        // everything below — the find panel's own keys, vim's grammar
+        // and Excel's chords alike — the same precedence quadraui's own
+        // `EditorWidget::dispatch_key` gives `ExState::mappings` over
+        // its active keymap. Skipped mid-replay (`Self::
+        // dispatch_key_bypassing_mappings`'s own guard) so a mapping can
+        // never resolve into a second one. On an empty `self.mappings`
+        // (`Self::new`'s own default, and every test that never opts
+        // in) this always returns `None` on the first key of any chord,
+        // so nothing below ever runs differently than before this
+        // existed.
+        if !self.bypassing_user_mappings
+            && let Some(reaction) = self.route_to_user_mappings(&event, backend)
+        {
+            return reaction;
+        }
         if self.find.is_some()
             && self.grid.editing.is_none()
             && !self.formula_focused
@@ -3920,6 +4012,224 @@ impl CalcApp {
         }
     }
 
+    /// Which [`MapMode`] a key press resolves against right now, built
+    /// from this app's own state rather than from a `quadraui_editor`
+    /// vim session (quadracalc has none) — and, unlike `quadraui::app::
+    /// EditorWidget::active_map_mode`, the same for either [`Keymap`]:
+    /// `:map`/`:unmap`'s whole point is a table that "works in both the
+    /// Excel and vim keymaps" (issue #140), so this never consults
+    /// `self.keymap` at all, only `self.mode`/the current selection.
+    /// Editing a cell or the formula bar is `MapMode::Insert`; the find
+    /// panel having the keyboard is `MapMode::Command` (vim's own `/`
+    /// search, which `Mode::Find` already covers — see `Mode::badge`'s
+    /// own doc); a multi-cell selection is `MapMode::Visual`; anything
+    /// else is `MapMode::Normal`. [`MapMode::Any`] is never returned
+    /// here — it's [`MappingTable::resolve`]'s own job to also match an
+    /// `Any`-scoped mapping regardless of which of the four this
+    /// reports.
+    fn active_map_mode(&self) -> MapMode {
+        if self.grid.editing.is_some() || self.formula_focused {
+            MapMode::Insert
+        } else if self.find.is_some() {
+            MapMode::Command
+        } else if self.selection_is_range() {
+            MapMode::Visual
+        } else {
+            MapMode::Normal
+        }
+    }
+
+    /// Whether the current selection spans more than one cell — the
+    /// same check `Self::refresh` builds `View::selection_is_range`
+    /// from, factored out so [`Self::active_map_mode`] doesn't have to
+    /// re-derive it from `self.grid.selection_bounds()` and
+    /// `self.vim.visual` separately.
+    fn selection_is_range(&self) -> bool {
+        let (top, left, bottom, right) = self.grid.selection_bounds();
+        !(top == bottom && left == right)
+            || (self.keymap == Keymap::Vim && self.vim.visual.is_some())
+    }
+
+    /// Resolves one key press against `self.mappings` before anything
+    /// else in `handle` sees it — the same "mappings win over the
+    /// active keymap" precedence `quadraui::app::EditorWidget::
+    /// dispatch_key` follows, mirrored here since quadracalc drives its
+    /// own grid/vim dispatch rather than that widget (`crate::
+    /// user_keymaps`' own module doc). Buffers a growing chord across
+    /// calls in `self.pending_mapping_keys` while
+    /// [`Resolution::Pending`] keeps it open (a multi-key lhs like
+    /// `gcc`), restarting the buffer whenever [`Self::active_map_mode`]
+    /// has changed since the last key (leaving an edit mid-chord, say).
+    ///
+    /// `None` means nothing here claims this key: either it's the first
+    /// of a chord and matches no mapping at all (the common case, and
+    /// the only one on an empty `self.mappings` — this function then
+    /// costs one `Vec` push and a linear scan of an empty table, the
+    /// same as not being here), in which case the caller falls through
+    /// to `Self::route_to_vim`/`Self::keymap` completely unchanged. A
+    /// longer buffered chord that turns out to match nothing instead
+    /// replays every one of its keys through
+    /// [`Self::dispatch_key_bypassing_mappings`] — the same keys
+    /// `Self::route_to_vim`/`Self::keymap` would have seen one at a
+    /// time had no table ever been in the way.
+    fn route_to_user_mappings(
+        &mut self,
+        event: &UiEvent,
+        backend: &mut dyn Backend,
+    ) -> Option<Reaction> {
+        let UiEvent::KeyPressed { key, modifiers, .. } = event else {
+            return None;
+        };
+        let mode = self.active_map_mode();
+        if self.pending_mapping_mode != Some(mode) {
+            self.pending_mapping_keys.clear();
+        }
+        self.pending_mapping_mode = Some(mode);
+        let mut keys = std::mem::take(&mut self.pending_mapping_keys);
+        keys.push((key.clone().into(), (*modifiers).into()));
+        match self.mappings.resolve(mode, &keys) {
+            Resolution::Pending => {
+                self.pending_mapping_keys = keys;
+                Some(Reaction::Continue)
+            }
+            Resolution::None if keys.len() == 1 => {
+                self.pending_mapping_mode = None;
+                None
+            }
+            Resolution::None => {
+                self.pending_mapping_mode = None;
+                let mut reaction = Reaction::Continue;
+                for (key, modifiers) in keys {
+                    reaction =
+                        self.dispatch_key_bypassing_mappings(key.into(), modifiers.into(), backend);
+                }
+                Some(reaction)
+            }
+            Resolution::Matched(rhs) => {
+                self.pending_mapping_mode = None;
+                Some(self.run_mapping_rhs(&rhs, backend))
+            }
+        }
+    }
+
+    /// Runs one key straight through `Self::route_to_vim`/`Self::keymap`
+    /// (and, failing both, whatever `Self::handle`'s own grid dispatch
+    /// does with it — cell/formula-bar typing included), bypassing
+    /// `self.mappings` entirely for the duration: the one path
+    /// [`Self::route_to_user_mappings`] and [`Self::run_mapping_rhs`]'s
+    /// own [`Rhs::Keys`] replay both use, so a mapping can never resolve
+    /// into a second one (`quadraui_editor::keymap::mapping`'s own
+    /// module doc explains why that's the rule every mapping follows).
+    /// Re-enters `Self::handle` itself — the same recursive-replay shape
+    /// `Self::vim_play_macro` already uses for `@`.
+    fn dispatch_key_bypassing_mappings(
+        &mut self,
+        key: Key,
+        modifiers: Modifiers,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        self.bypassing_user_mappings = true;
+        let reaction = self.handle(
+            UiEvent::KeyPressed {
+                key,
+                modifiers,
+                repeat: false,
+            },
+            backend,
+        );
+        self.bypassing_user_mappings = false;
+        reaction
+    }
+
+    /// Carries out one [`Resolution::Matched`] mapping: an [`Rhs::Ex`]
+    /// line runs through [`Self::vim_execute`] exactly as if the user
+    /// had typed it at the `:` command line — the same resolver from an
+    /// ex line to this app's own `Action`s/GridCraft command ids
+    /// `Self::vim_execute_line` already is, reused rather than
+    /// duplicated (issue #140's own "do not reimplement" scope) — and an
+    /// [`Rhs::Keys`] sequence replays through
+    /// [`Self::dispatch_key_bypassing_mappings`], one key at a time.
+    fn run_mapping_rhs(&mut self, rhs: &Rhs, backend: &mut dyn Backend) -> Reaction {
+        let reaction = match rhs {
+            Rhs::Ex(line) => self.vim_execute(line, backend),
+            Rhs::Keys(keys) => {
+                let mut reaction = Reaction::Continue;
+                for (key, modifiers) in keys {
+                    reaction = self.dispatch_key_bypassing_mappings(
+                        key.clone().into(),
+                        (*modifiers).into(),
+                        backend,
+                    );
+                }
+                reaction
+            }
+        };
+        self.refresh(backend);
+        reaction
+    }
+
+    /// `:map` (`vim::CmdLine::Map`): `args` is everything after the verb,
+    /// handed straight to [`MappingTable::map_command`] — the mode/lhs/
+    /// rhs grammar and the bare/one-argument listing forms are all its
+    /// own, not reimplemented here (issue #140's own scope). Every
+    /// [`quadraui_text::Effect::Message`] it reports (a listing, or one
+    /// mapping's own line) joins `self.error`, the same general
+    /// status-line slot `vim::CmdLine::Invalid` already uses; a real
+    /// `Err` (a bad mode letter, a missing key) lands there too. A
+    /// successful add/redefine reports nothing and persists immediately
+    /// through [`Self::persist_user_mappings`] — see that method's own
+    /// doc for why this doesn't wait for some later "save" step.
+    fn run_map_command(&mut self, args: &str, backend: &mut dyn Backend) -> Reaction {
+        match self.mappings.map_command(args) {
+            Ok(effects) => {
+                let messages: Vec<String> = effects
+                    .into_iter()
+                    .filter_map(|effect| match effect {
+                        quadraui_text::Effect::Message(text) => Some(text),
+                        _ => None,
+                    })
+                    .collect();
+                self.error = (!messages.is_empty()).then(|| messages.join("\n"));
+                if self.error.is_none() {
+                    self.persist_user_mappings();
+                }
+            }
+            Err(message) => self.error = Some(message),
+        }
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
+    /// `:unmap` (`vim::CmdLine::Unmap`) — see [`Self::run_map_command`]'s
+    /// own doc for the general shape; [`MappingTable::unmap_command`]
+    /// never reports a message on success, only `Err` (`E31`, no such
+    /// mapping, or a bad mode letter), so this clears `self.error` on
+    /// success rather than joining an always-empty list.
+    fn run_unmap_command(&mut self, args: &str, backend: &mut dyn Backend) -> Reaction {
+        match self.mappings.unmap_command(args) {
+            Ok(_) => {
+                self.error = None;
+                self.persist_user_mappings();
+            }
+            Err(message) => self.error = Some(message),
+        }
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
+    /// Writes `self.mappings` to `self.user_mappings_path` — a no-op
+    /// when that's `None` (`Self::new`'s own default, and every unit
+    /// test that never opts in). Called after every successful `:map`/
+    /// `:unmap`, not just at startup: editing the table *is* the user's
+    /// save action, the same reasoning `crate::file_backstage::
+    /// record_recent` already follows for "Recent", unlike `crate::
+    /// keymap`'s own session-only runtime switch (see that module's own
+    /// doc for why *that* one waits for a Settings surface this crate
+    /// doesn't have yet).
+    fn persist_user_mappings(&self) {
+        user_keymaps::save_user_mappings(self.user_mappings_path.as_deref(), &self.mappings);
+    }
+
     /// The vim keymap's normal mode (`crate::vim`): while `Keymap::Vim`
     /// is active and nothing else owns the keyboard (no edit, no
     /// formula-bar focus, no ribbon keyboard focus), feed a key press to
@@ -4111,6 +4421,8 @@ impl CalcApp {
             CmdLine::Redo => self.vim_undo_redo(false),
             // Runtime-only, like `keymap.toggle`: never persisted.
             CmdLine::SetKeymap(keymap) => self.keymap = keymap,
+            CmdLine::Map(args) => return self.run_map_command(&args, backend),
+            CmdLine::Unmap(args) => return self.run_unmap_command(&args, backend),
             CmdLine::Command(id) => return self.run_command_id(&id, backend),
             CmdLine::Invalid(message) => self.error = Some(message),
             CmdLine::Unknown(text) => return self.open_palette(Some(&text), backend),
@@ -8798,6 +9110,143 @@ mod tests {
         assert!(
             palette.filtered().iter().any(|e| e.id == "home.insertRows"),
             "the omnibar's query should match the Insert Row command"
+        );
+    }
+
+    /// #140: `:map` binds a key to a command id, pressing it runs that
+    /// command, and `:unmap` clears the binding so the same key goes
+    /// back to doing nothing again.
+    #[test]
+    fn map_runs_a_command_and_unmap_clears_it() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
+        assert!(app.error.is_none(), "{:?}", app.error);
+        let before = app.resolved_ribbon_visible(&b);
+
+        app.handle(key(NamedKey::F(4), Modifiers::default()), &mut b);
+        assert_ne!(
+            app.resolved_ribbon_visible(&b),
+            before,
+            "the mapped key should have run quadracalc.ribbonVisible"
+        );
+
+        vim_ex(&mut app, &mut b, "unmap n <F4>");
+        assert!(app.error.is_none(), "{:?}", app.error);
+        let after_unmap = app.resolved_ribbon_visible(&b);
+        app.handle(key(NamedKey::F(4), Modifiers::default()), &mut b);
+        assert_eq!(
+            app.resolved_ribbon_visible(&b),
+            after_unmap,
+            "pressing the unmapped key again should do nothing"
+        );
+    }
+
+    /// `Self::active_map_mode` never consults `self.keymap` — a mapping
+    /// defined while `Keymap::Vim` is active fires exactly the same way
+    /// once the session switches to `Keymap::Excel`, matching issue
+    /// #140's "works in both the Excel and vim keymaps".
+    #[test]
+    fn a_mapping_fires_under_either_keymap() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
+        assert!(app.error.is_none(), "{:?}", app.error);
+
+        app.set_keymap(Keymap::Excel);
+        let before = app.resolved_ribbon_visible(&b);
+        app.handle(key(NamedKey::F(4), Modifiers::default()), &mut b);
+        assert_ne!(
+            app.resolved_ribbon_visible(&b),
+            before,
+            "the mapping should still fire under Keymap::Excel"
+        );
+    }
+
+    /// `:map`'s error forms (`MappingTable::map_command`'s own, not
+    /// reimplemented here): a bad mode letter is reported, and the
+    /// table is left unchanged.
+    #[test]
+    fn map_reports_a_bad_mode_letter_and_adds_nothing() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map z <F4> :quadracalc.ribbonVisible");
+        assert!(app.error.is_some());
+        assert!(app.mappings.lines().is_empty());
+    }
+
+    /// `:map`/`:unmap` persist to `CalcApp::user_mappings_path`
+    /// immediately, the same "editing the table is the save action"
+    /// reasoning `crate::user_keymaps`'s own module doc gives — unlike
+    /// `crate::keymap`'s session-only runtime switch.
+    #[test]
+    fn map_and_unmap_persist_immediately() {
+        let (mut app, mut b) = vim_app();
+        let path = std::env::temp_dir().join(format!(
+            "quadracalc-map-persist-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        app.set_user_mappings_path(Some(path.clone()));
+
+        vim_ex(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("<F4>"), "{saved:?}");
+
+        vim_ex(&mut app, &mut b, "unmap n <F4>");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.is_empty(), "{saved:?}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A buffered multi-key chord (`jk`) that never completes replays
+    /// every one of its own keys through the normal keymap instead of
+    /// being dropped — `Self::route_to_user_mappings`'s own
+    /// `Resolution::None` arm once `keys.len() > 1`. `j` alone stays
+    /// pending (vim's own down motion doesn't fire yet, since it might
+    /// still turn into `jk`); typing an unrelated key after it replays
+    /// `j` first, moving the cursor down exactly as if this mapping
+    /// didn't exist, before the second key runs.
+    #[test]
+    fn a_chord_prefix_that_never_completes_replays_through_the_keymap() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n jk :keymap.toggle");
+        assert!(app.error.is_none(), "{:?}", app.error);
+        let start = app.cursor();
+
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char('j'),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert_eq!(app.cursor(), start, "j alone should still be pending");
+        assert_eq!(
+            app.keymap,
+            Keymap::Vim,
+            "keymap.toggle shouldn't have run yet"
+        );
+
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char('l'),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert_eq!(
+            app.cursor(),
+            Address::new(start.row + 1, start.col + 1),
+            "j then l should have replayed as vim's down and right motions"
+        );
+        assert_eq!(
+            app.keymap,
+            Keymap::Vim,
+            "jk never completed, so keymap.toggle should never have run"
         );
     }
 }

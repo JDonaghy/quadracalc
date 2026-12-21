@@ -2009,3 +2009,40 @@ pub fn vim_command_line_runs_ex_commands_and_omnibar<D: ConformanceDriver>(d: &m
     );
     assert!(!d.screen_has("NORMAL"));
 }
+
+/// #140: `:map` binds a key to a command id — here `keymap.toggle`,
+/// mirroring the issue's own `a <A-m> :set keymap=vim` example — and
+/// pressing it runs that command under either [`crate::Keymap`]
+/// (`CalcApp::active_map_mode` never consults which one is active);
+/// `:unmap` undoes the binding, so the same key goes back to doing
+/// nothing. Needs a blank `CalcApp::new()` with
+/// `CalcApp::set_keymap(Keymap::Vim)` as its fixture so `:map`/`:unmap`
+/// are reachable through vim's own `:` trigger (`route_to_vim`'s own
+/// gate) for the span of the scenario that needs it.
+pub fn user_mapping_runs_a_command_and_unmap_clears_it<D: ConformanceDriver>(d: &mut D) {
+    assert!(d.screen_has("NORMAL"));
+    d.type_text(":map n <F4> :keymap.toggle");
+    d.press_named(NamedKey::Enter);
+
+    d.press_named(NamedKey::F(4));
+    assert!(
+        d.screen_has("READY"),
+        "the mapped F4 should have run keymap.toggle"
+    );
+    assert!(!d.screen_has("NORMAL"));
+
+    // Still fires under `Keymap::Excel` (issue #140: "works in both
+    // the Excel and vim keymaps") — pressing it again switches straight
+    // back to vim, which also puts `:` back within reach for `:unmap`
+    // below.
+    d.press_named(NamedKey::F(4));
+    assert!(d.screen_has("NORMAL"));
+
+    d.type_text(":unmap n <F4>");
+    d.press_named(NamedKey::Enter);
+    d.press_named(NamedKey::F(4));
+    assert!(
+        d.screen_has("NORMAL"),
+        "the unmapped F4 should no longer run keymap.toggle"
+    );
+}
