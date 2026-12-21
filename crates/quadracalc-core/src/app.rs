@@ -67,7 +67,9 @@ use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
 use crate::ui_requests;
-use crate::user_keymaps::{self, MapMode, MappingTable, Resolution, Rhs};
+use crate::user_keymaps::{
+    self, BufferOutcome, KeymapsBuffer, MapMode, MappingTable, Resolution, Rhs,
+};
 use crate::vim::{
     self, Axis, CmdLine, LastChange, Location, Motion, MotionCtx, Occupancy, RegisterSnapshot,
     VimCommand, VimState, Visual, VisualOp,
@@ -136,6 +138,11 @@ pub struct CalcApp {
     /// and `format_picker`: every event routes here instead of the grid
     /// while `Some`.
     function_picker: Option<FunctionPicker>,
+    /// The `:Keymaps` buffer (`user_keymaps::KEYMAPS_EDIT`) while it's
+    /// open: the user mapping table as editable text. Modal exactly like
+    /// `palette`: every event routes here instead of the grid while
+    /// `Some`.
+    keymaps_buffer: Option<KeymapsBuffer>,
     /// Open while a catalog command whose only missing parameter
     /// `crate::param_prompt` can supply (a sheet rename, a column
     /// width, …) is being collected — opened by `PaletteOutcome::Prompt`
@@ -603,6 +610,7 @@ impl CalcApp {
             palette: None,
             format_picker: None,
             function_picker: None,
+            keymaps_buffer: None,
             param_prompt: None,
             commands: agent::registry(),
             agent_refresh_pending: false,
@@ -2744,6 +2752,9 @@ impl AppLogic for CalcApp {
                 widget: Box::new(picker.palette()),
             });
         }
+        if let Some(buffer) = &self.keymaps_buffer {
+            self.render_keymaps_buffer(buffer, &mut layout, backend);
+        }
         let menu_bar_rect = Self::menu_bar_rect(backend);
         // `AppMenu::build_menu_bar()` returns the bar's full declarative
         // descriptor — every item, each carrying its *entire* submenu
@@ -2950,6 +2961,13 @@ impl AppLogic for CalcApp {
                 QuitOutcome::Ignored => Reaction::Continue,
             };
         }
+        // The `:Keymaps` buffer is modal like the palette below: every
+        // key goes to its editor, and nothing else in `handle` runs —
+        // user mappings included, so no mapping can lock the user out
+        // of the buffer that edits it.
+        if self.keymaps_buffer.is_some() {
+            return self.handle_keymaps_buffer_event(&event, backend);
+        }
         // The palette is modal: while it's open, every key goes to it
         // (its own doc: "intercept ALL mouse and keyboard events when
         // open") and nothing else in `handle` runs — a click underneath
@@ -2996,6 +3014,10 @@ impl AppLogic for CalcApp {
                     }
                     self.refresh(backend);
                     Reaction::Redraw
+                }
+                PaletteOutcome::Ex(line) => {
+                    self.palette = None;
+                    self.vim_execute(&line, backend)
                 }
                 PaletteOutcome::Ignored => Reaction::Continue,
             };
@@ -4226,6 +4248,157 @@ impl CalcApp {
                 self.persist_user_mappings();
             }
             Err(message) => self.error = Some(message),
+        }
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
+    /// `:Keymaps` (`user_keymaps::KEYMAPS_EDIT`): opens the whole
+    /// mapping table as an editable buffer, with vim keys under the vim
+    /// keymap and VS Code-style keys under Excel.
+    fn open_keymaps_buffer(&mut self, backend: &mut dyn Backend) -> Reaction {
+        self.app_menu.dismiss(backend);
+        self.pending_mapping_keys.clear();
+        self.pending_mapping_mode = None;
+        let mut buffer = KeymapsBuffer::open(&self.mappings, self.keymap == Keymap::Vim);
+        let (_, editor) = self.keymaps_rects(backend);
+        let (rows, cols) = Self::keymaps_editor_cells(editor, backend);
+        buffer.set_viewport_size(rows, cols);
+        self.keymaps_buffer = Some(buffer);
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
+    /// `(title line, editor)` rects for the `:Keymaps` buffer: the whole
+    /// sheet area from the formula bar down to the status bar, leaving
+    /// the menu bar and ribbon above it and the status bar below it (for
+    /// a save error) visible.
+    fn keymaps_rects(&self, backend: &dyn Backend) -> (Rect, Rect) {
+        let vp = backend.viewport();
+        let bands = self.content_bands(backend);
+        let top = bands.formula.y;
+        let bottom = bands.status.y.max(top);
+        let title_h = backend.line_height().max(1.0).min(bottom - top);
+        (
+            Rect::new(0.0, top, vp.width, title_h),
+            Rect::new(0.0, top + title_h, vp.width, (bottom - top - title_h).max(0.0)),
+        )
+    }
+
+    /// `rect` in text rows/columns — the unit the editor's own viewport
+    /// is measured in, whatever the backend's own units are.
+    fn keymaps_editor_cells(rect: Rect, backend: &dyn Backend) -> (usize, usize) {
+        let rows = (rect.height / backend.line_height().max(1.0)).floor() as usize;
+        let cols = (rect.width / backend.char_width().max(1.0)).floor() as usize;
+        (rows.max(1), cols.max(1))
+    }
+
+    /// Paints the `:Keymaps` buffer: a title line (the open `:` prompt,
+    /// the editor's last message, or how to save and close) above the
+    /// editor itself.
+    fn render_keymaps_buffer(
+        &self,
+        buffer: &KeymapsBuffer,
+        layout: &mut ScreenLayout,
+        backend: &dyn Backend,
+    ) {
+        let (title_rect, editor_rect) = self.keymaps_rects(backend);
+        let hint = if buffer.is_vim() {
+            ":w saves, :q closes"
+        } else {
+            "Ctrl+S saves, Esc closes"
+        };
+        let detail = buffer
+            .prompt_line()
+            .or_else(|| buffer.message().map(str::to_string))
+            .unwrap_or_else(|| hint.to_string());
+        let bar_bg = Color::rgb(30, 60, 100);
+        let title = StatusBar {
+            id: WidgetId::new("keymaps-title"),
+            left_segments: vec![
+                StatusBarSegment {
+                    text: " Key Mappings ".into(),
+                    fg: Color::rgb(255, 255, 255),
+                    bg: bar_bg,
+                    bold: true,
+                    action_id: None,
+                },
+                StatusBarSegment {
+                    text: format!(" {detail}"),
+                    fg: Color::rgb(230, 230, 230),
+                    bg: bar_bg,
+                    bold: false,
+                    action_id: None,
+                },
+            ],
+            right_segments: if buffer.is_vim() {
+                vec![StatusBarSegment {
+                    text: format!(" {} ", buffer.mode_label()),
+                    fg: Color::rgb(200, 210, 225),
+                    bg: bar_bg,
+                    bold: false,
+                    action_id: None,
+                }]
+            } else {
+                Vec::new()
+            },
+        };
+        layout.push(Surface::Widget {
+            rect: title_rect,
+            widget: Box::new(title),
+        });
+        layout.push(Surface::Widget {
+            rect: editor_rect,
+            widget: Box::new(buffer.descriptor(
+                editor_rect,
+                backend.char_width().max(1.0),
+                backend.line_height().max(1.0),
+            )),
+        });
+    }
+
+    /// Every event while the `:Keymaps` buffer is open. A save parses
+    /// the whole buffer with `MappingTable::load_from_text` before
+    /// touching the live table, so a bad line leaves both the table and
+    /// the file on disk as they were and reports which line failed.
+    fn handle_keymaps_buffer_event(
+        &mut self,
+        event: &UiEvent,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        if matches!(event, UiEvent::WindowResized { .. }) {
+            let (_, editor) = self.keymaps_rects(backend);
+            let (rows, cols) = Self::keymaps_editor_cells(editor, backend);
+            if let Some(buffer) = self.keymaps_buffer.as_mut() {
+                buffer.set_viewport_size(rows, cols);
+            }
+            self.refresh(backend);
+            return Reaction::Redraw;
+        }
+        let UiEvent::KeyPressed { key, modifiers, .. } = event else {
+            return Reaction::Continue;
+        };
+        let Some(buffer) = self.keymaps_buffer.as_mut() else {
+            return Reaction::Continue;
+        };
+        match buffer.handle_key(key, modifiers) {
+            BufferOutcome::Continue => {}
+            BufferOutcome::Close => self.keymaps_buffer = None,
+            BufferOutcome::Message(message) => self.error = Some(message),
+            BufferOutcome::Save { close } => {
+                let mut table = MappingTable::new();
+                match table.load_from_text(&buffer.text()) {
+                    Ok(()) => {
+                        buffer.mark_saved();
+                        self.mappings = table;
+                        self.persist_user_mappings();
+                        if close {
+                            self.keymaps_buffer = None;
+                        }
+                    }
+                    Err(errors) => self.error = Some(errors.join("; ")),
+                }
+            }
         }
         self.refresh(backend);
         Reaction::Redraw
@@ -6413,6 +6586,9 @@ impl CalcApp {
             self.keymap = self.keymap.toggled();
             self.refresh(backend);
             return Reaction::Redraw;
+        }
+        if id_str == user_keymaps::KEYMAPS_EDIT {
+            return self.open_keymaps_buffer(backend);
         }
         if id_str == "edit.find" || id_str == "edit.replace" {
             self.open_find(id_str == "edit.replace", backend);
@@ -9296,6 +9472,130 @@ mod tests {
         app.handle(key(NamedKey::Escape, Modifiers::default()), &mut b);
         vim_ex(&mut app, &mut b, "unmap n jk");
         assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.mappings.lines().is_empty());
+    }
+
+    fn press(app: &mut CalcApp, b: &mut TuiBackend, named: NamedKey) {
+        app.handle(key(named, Modifiers::default()), b);
+    }
+
+    fn ctrl_s() -> UiEvent {
+        UiEvent::KeyPressed {
+            key: Key::Char('s'),
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            repeat: false,
+        }
+    }
+
+    /// `:Keymaps` opens the table as text; deleting a line and `:w`
+    /// saves the edit into the live table, and `:q` then closes.
+    #[test]
+    fn keymaps_buffer_saves_edits_into_the_table() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
+        vim_ex(&mut app, &mut b, "Keymaps");
+        let buffer = app.keymaps_buffer.as_ref().expect(":Keymaps opens the buffer");
+        assert!(buffer.is_vim());
+        assert!(buffer.text().contains("<F4>"), "{:?}", buffer.text());
+
+        vim_keys(&mut app, &mut b, "dd:w");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.mappings.lines().is_empty(), "{:?}", app.mappings.lines());
+        assert!(app.keymaps_buffer.is_some(), ":w keeps the buffer open");
+
+        vim_keys(&mut app, &mut b, ":q");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert!(app.keymaps_buffer.is_none(), ":q after a save closes");
+
+        let before = app.resolved_ribbon_visible(&b);
+        press(&mut app, &mut b, NamedKey::F(4));
+        assert_eq!(app.resolved_ribbon_visible(&b), before);
+    }
+
+    /// A bad line in the buffer leaves the live table untouched and
+    /// reports which line failed; `:q` then refuses to drop the unsaved
+    /// edit, and `:q!` does.
+    #[test]
+    fn keymaps_buffer_rejects_a_bad_line_and_guards_unsaved_edits() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
+        vim_ex(&mut app, &mut b, "Keymaps");
+        vim_keys(&mut app, &mut b, "ozz");
+        press(&mut app, &mut b, NamedKey::Escape);
+        vim_keys(&mut app, &mut b, ":w");
+        press(&mut app, &mut b, NamedKey::Enter);
+        let error = app.error.clone().expect("a bad line is reported");
+        assert!(error.contains("line 2"), "{error}");
+        assert_eq!(app.mappings.lines().len(), 1);
+
+        vim_keys(&mut app, &mut b, ":q");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert!(app.keymaps_buffer.is_some(), ":q keeps unsaved edits");
+        assert!(app.error.as_deref().is_some_and(|e| e.starts_with("E37")));
+
+        vim_keys(&mut app, &mut b, ":q!");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert!(app.keymaps_buffer.is_none());
+        assert_eq!(app.mappings.lines().len(), 1);
+    }
+
+    /// Under the Excel keymap the buffer uses VS Code-style keys: type a
+    /// mapping, Ctrl+S saves it, Escape closes, and the mapping fires.
+    #[test]
+    fn keymaps_buffer_under_excel_saves_with_ctrl_s() {
+        let mut app = CalcApp::with_sample().unwrap();
+        let mut b = backend();
+        app.setup(&mut b);
+        app.run_command_id(user_keymaps::KEYMAPS_EDIT, &mut b);
+        assert!(!app.keymaps_buffer.as_ref().unwrap().is_vim());
+        vim_keys(&mut app, &mut b, "n <F4> :quadracalc.ribbonVisible");
+        app.handle(ctrl_s(), &mut b);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        press(&mut app, &mut b, NamedKey::Escape);
+        assert!(app.keymaps_buffer.is_none());
+        assert_eq!(app.mappings.lines().len(), 1);
+
+        let before = app.resolved_ribbon_visible(&b);
+        press(&mut app, &mut b, NamedKey::F(4));
+        assert_ne!(app.resolved_ribbon_visible(&b), before);
+    }
+
+    /// The command palette runs `map …`/`unmap …` as ex lines, so the
+    /// Excel keymap (with no vim `:` command line) can still define and
+    /// remove mappings.
+    #[test]
+    fn the_palette_runs_map_and_unmap_under_excel() {
+        let mut app = CalcApp::with_sample().unwrap();
+        let mut b = backend();
+        app.setup(&mut b);
+        app.open_palette(None, &mut b);
+        vim_keys(&mut app, &mut b, "map n <F4> :quadracalc.ribbonVisible");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert!(app.palette.is_none());
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.mappings.lines().len(), 1);
+
+        app.open_palette(None, &mut b);
+        vim_keys(&mut app, &mut b, ":unmap n <F4>");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.mappings.lines().is_empty());
+    }
+
+    /// A mapping never fires inside the `:Keymaps` buffer, so even a
+    /// mapping on a plain letter can't stop the user typing there.
+    #[test]
+    fn mappings_do_not_fire_inside_the_keymaps_buffer() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "map n d :keymap.toggle");
+        vim_ex(&mut app, &mut b, "Keymaps");
+        vim_keys(&mut app, &mut b, "dd:w");
+        press(&mut app, &mut b, NamedKey::Enter);
+        assert_eq!(app.keymap, Keymap::Vim);
         assert!(app.mappings.lines().is_empty());
     }
 }

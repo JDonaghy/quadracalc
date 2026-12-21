@@ -109,16 +109,43 @@ pub fn entries(session: &Session) -> Vec<Entry> {
 /// command, a toggle like `crate::menu::KEYMAP_TOGGLE` has no
 /// `Session`-derived precondition to fail.
 fn extra_entries() -> Vec<Entry> {
-    vec![Entry {
-        id: crate::menu::KEYMAP_TOGGLE,
-        tab: "View",
-        group: "Keymap",
-        label: "Toggle Vim Keymap",
-        enabled: true,
-        disabled_reason: None,
-        picker: false,
-        prompt: false,
-    }]
+    vec![
+        Entry {
+            id: crate::menu::KEYMAP_TOGGLE,
+            tab: "View",
+            group: "Keymap",
+            label: "Toggle Vim Keymap",
+            enabled: true,
+            disabled_reason: None,
+            picker: false,
+            prompt: false,
+        },
+        Entry {
+            id: crate::user_keymaps::KEYMAPS_EDIT,
+            tab: "View",
+            group: "Keymap",
+            label: "Edit Key Mappings",
+            enabled: true,
+            disabled_reason: None,
+            picker: false,
+            prompt: false,
+        },
+    ]
+}
+
+/// The ex line a palette query stands for, if any: a query starting
+/// with `:` is always one (`:map n <F4> :keymap.toggle`), and so is one
+/// whose first word is `map`, `unmap` or `Keymaps` — the commands that
+/// edit user key mappings, which this makes reachable under the Excel
+/// keymap too, where there is no vim `:` command line to type them at.
+fn ex_line(query: &str) -> Option<String> {
+    let query = query.trim();
+    if let Some(line) = query.strip_prefix(':') {
+        let line = line.trim();
+        return (!line.is_empty()).then(|| line.to_string());
+    }
+    let word = query.split_whitespace().next()?;
+    matches!(word, "map" | "unmap" | "Keymaps").then(|| query.to_string())
 }
 
 fn classify(session: &Session, id: &str) -> (bool, Option<String>) {
@@ -367,6 +394,10 @@ pub enum Outcome {
     /// the id directly — running it generically would just discard
     /// whatever `formulas.functions`/`formulas.insertFunction` returned.
     PickFunction(&'static str),
+    /// The query is an ex line (`crate::palette`'s own `ex_line`): close
+    /// the palette and run it exactly as if typed at vim's `:` command
+    /// line.
+    Ex(String),
     /// Escape: close the palette with no further action.
     Closed,
     /// The key meant nothing to the palette (including Enter on a
@@ -468,6 +499,9 @@ impl CommandPalette {
         match key {
             Key::Named(NamedKey::Escape) => Outcome::Closed,
             Key::Named(NamedKey::Enter) => {
+                if let Some(line) = ex_line(&self.query) {
+                    return Outcome::Ex(line);
+                }
                 let Some(&(idx, _)) = self.filtered.get(self.selected) else {
                     return Outcome::Ignored;
                 };

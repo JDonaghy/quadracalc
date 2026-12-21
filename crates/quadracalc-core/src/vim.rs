@@ -1581,6 +1581,7 @@ pub(crate) fn parse_cmdline(line: &str) -> CmdLine {
         ("set" | "se", None) => CmdLine::Invalid("Usage: :set keymap=excel|vim".into()),
         ("map", args) => CmdLine::Map(args.unwrap_or_default()),
         ("unmap", args) => CmdLine::Unmap(args.unwrap_or_default()),
+        ("Keymaps", None) => CmdLine::Command(crate::user_keymaps::KEYMAPS_EDIT.to_string()),
         (
             "wq" | "x" | "xit" | "q" | "quit" | "q!" | "quit!" | "u" | "undo" | "red" | "redo",
             Some(_),
@@ -1613,6 +1614,7 @@ fn is_command_id(id: &str) -> bool {
             crate::menu::NERD_FONT_GLYPHS,
             crate::menu::RIBBON_VISIBLE,
             crate::menu::KEYMAP_TOGGLE,
+            crate::user_keymaps::KEYMAPS_EDIT,
         ]
         .contains(&id)
 }

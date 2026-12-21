@@ -399,3 +399,9 @@ fn gtk_user_mapping_runs_a_command_and_unmap_clears_it() {
     let mut driver = GtkDriver::new(app, W, H);
     scenarios::user_mapping_runs_a_command_and_unmap_clears_it(&mut driver);
 }
+
+#[test]
+fn gtk_key_mappings_are_editable_under_either_keymap() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::key_mappings_are_editable_under_either_keymap(&mut driver);
+}

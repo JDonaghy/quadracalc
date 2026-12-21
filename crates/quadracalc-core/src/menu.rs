@@ -175,6 +175,8 @@ pub fn menus_for(
         let mut keymap = action(KEYMAP_TOGGLE, "Vim Keymap");
         keymap.checked = Some(vim_keymap);
         view.items.push(keymap);
+        view.items
+            .push(action(crate::user_keymaps::KEYMAPS_EDIT, "Key Mappings…"));
     }
     menus
 }
