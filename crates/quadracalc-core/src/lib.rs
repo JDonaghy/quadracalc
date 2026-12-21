@@ -30,6 +30,7 @@ mod sheet_view;
 mod sheets;
 mod sidebar;
 mod ui_requests;
+mod vim;
 
 pub use address::{Address, column_label};
 pub use app::{CalcApp, Mode, View};

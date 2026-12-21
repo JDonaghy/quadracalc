@@ -66,6 +66,7 @@ use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
 use crate::ui_requests;
+use crate::vim::{self, CmdLine, Location, Motion, MotionCtx, Occupancy, VimCommand, VimState};
 
 /// Rows in the demo sheet — far more than any terminal or window shows at
 /// once, so scrolling to a distant row exercises `CellGrid`'s own
@@ -215,6 +216,10 @@ pub struct CalcApp {
     /// runtime changes only the current session — it never rewrites
     /// that file.
     keymap: Keymap,
+    /// Vim normal mode's own state between key presses — a count, a
+    /// pending prefix, the `:` command line, marks and the jumplist.
+    /// Only read while `keymap` is `Keymap::Vim` (see `crate::vim`).
+    vim: VimState,
     /// Which ribbon tab's `Toolbar` `render` paints below the tab strip
     /// — `None` until the user clicks a different tab, same shape as
     /// `ribbon_visible`. `Self::resolved_ribbon_active_tab` is the one
@@ -456,6 +461,10 @@ pub struct View {
     /// (not instead of) its own Enter/Edit indicator, since point mode
     /// only ever runs on top of `CellEditMode::Enter`.
     pub pointing: bool,
+    /// The vim keymap's half-typed command (`5`, `g`, `:B7`), shown in
+    /// the status bar beside the mode badge. Empty when nothing is
+    /// pending, and always empty under the Excel keymap.
+    pub vim_pending: String,
 }
 
 /// What the keyboard is driving, as the status bar names it.
@@ -553,6 +562,7 @@ impl CalcApp {
             nerd_font_glyphs: false,
             ribbon_visible: None,
             keymap: Keymap::default(),
+            vim: VimState::default(),
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
             ribbon_focus: None,
@@ -2186,6 +2196,11 @@ impl CalcApp {
             selection_is_range,
             tui_shaped: Self::is_tui_shaped(backend),
             pointing: self.point_mode.is_some(),
+            vim_pending: if self.keymap == Keymap::Vim {
+                self.vim.pending_display()
+            } else {
+                String::new()
+            },
         };
 
         if let Ok(doc) = self.session.doc() {
@@ -2413,7 +2428,9 @@ impl View {
         // `CellEditMode::Enter`.
         let point_label = self.pointing.then_some(" Point ");
         let badge = self.mode.badge(self.keymap, self.selection_is_range);
+        let vim_pending = (!self.vim_pending.is_empty()).then(|| format!(" {} ", self.vim_pending));
         let used = badge.chars().count()
+            + vim_pending.as_ref().map_or(0, |p| p.chars().count())
             + edit_submode.map_or(0, str::len)
             + point_label.map_or(0, str::len)
             + self.selection_label.chars().count()
@@ -2438,6 +2455,15 @@ impl View {
                     bold: true,
                     action_id: None,
                 }];
+                if let Some(pending) = vim_pending {
+                    left.push(StatusBarSegment {
+                        text: pending,
+                        fg: Color::rgb(255, 255, 255),
+                        bg: Color::rgb(60, 60, 90),
+                        bold: true,
+                        action_id: None,
+                    });
+                }
                 if let Some(label) = edit_submode {
                     left.push(StatusBarSegment {
                         text: label.into(),
@@ -3245,6 +3271,9 @@ impl AppLogic for CalcApp {
         // always declines (`Self::is_shortcut_chord`), so moving this
         // check here changes nothing about which of the two ever claims a
         // given key.
+        if let Some(reaction) = self.route_to_vim(&event, backend) {
+            return reaction;
+        }
         if let Some(action) = self.keymap(&event, backend) {
             return self.apply_action(action, backend);
         }
@@ -3796,6 +3825,227 @@ impl CalcApp {
             // genuinely expensive data source might.
             _ => Reaction::Redraw,
         }
+    }
+
+    /// The vim keymap's normal mode (`crate::vim`): while `Keymap::Vim`
+    /// is active and nothing else owns the keyboard (no edit, no
+    /// formula-bar focus, no ribbon keyboard focus), feed a key press to
+    /// [`VimState::feed`] and carry out what it resolves to. `None` hands
+    /// the key on to the rest of `handle` unchanged — Shift+arrow
+    /// selection, F2, Enter, Delete, and every `Ctrl` chord vim doesn't
+    /// own (see `crate::vim`'s module doc for which ones it does).
+    fn route_to_vim(&mut self, event: &UiEvent, backend: &mut dyn Backend) -> Option<Reaction> {
+        if self.keymap != Keymap::Vim
+            || self.grid.editing.is_some()
+            || self.formula_focused
+            || self.ribbon_focus.is_some()
+        {
+            return None;
+        }
+        let UiEvent::KeyPressed { key, modifiers, .. } = event else {
+            return None;
+        };
+        let command = self.vim.feed(key, modifiers)?;
+        self.apply_vim_command(command, backend);
+        self.refresh(backend);
+        Some(Reaction::Redraw)
+    }
+
+    /// Carry out one [`VimCommand`]. Failures (an unset mark, a cell
+    /// with no precedents, a command line that isn't an address) land
+    /// in the status bar's error slot.
+    fn apply_vim_command(&mut self, command: VimCommand, backend: &mut dyn Backend) {
+        match command {
+            VimCommand::Pending => {}
+            VimCommand::Motion { motion, count } => self.vim_motion(motion, count, backend),
+            VimCommand::SetMark(name) => {
+                let here = self.vim_location();
+                self.vim.set_mark(name, here);
+            }
+            VimCommand::GoToMark(name) => match self.vim.mark(name).cloned() {
+                Some(target) => self.vim_jump(target, backend),
+                None => self.error = Some(format!("Mark not set: {name}")),
+            },
+            VimCommand::JumpOlder(n) => {
+                let here = self.vim_location();
+                if let Some(target) = self.vim.jumps.older(here, n) {
+                    self.vim_go_to(&target, backend);
+                }
+            }
+            VimCommand::JumpNewer(n) => {
+                if let Some(target) = self.vim.jumps.newer(n) {
+                    self.vim_go_to(&target, backend);
+                }
+            }
+            VimCommand::NextSheet(index) => {
+                let result = match index {
+                    Some(n) if n >= 1 && n <= self.sheet_names().len() => {
+                        self.activate_sheet(n - 1)
+                    }
+                    Some(_) => Ok(()),
+                    None => self.next_sheet(),
+                };
+                if let Err(e) = result {
+                    self.error = Some(e.to_string());
+                }
+            }
+            VimCommand::PreviousSheet(n) => {
+                for _ in 0..n {
+                    if let Err(e) = self.previous_sheet() {
+                        self.error = Some(e.to_string());
+                        break;
+                    }
+                }
+            }
+            VimCommand::GoToPrecedent => self.vim_go_to_precedent(backend),
+            VimCommand::Execute(line) => match vim::parse_cmdline(&line) {
+                CmdLine::Empty => {}
+                CmdLine::Row(row) => {
+                    let target = Location {
+                        sheet: self.active_sheet_name(),
+                        cell: (row, self.grid.cursor.1),
+                    };
+                    self.vim_jump(target, backend);
+                }
+                CmdLine::Goto { sheet, cell } => {
+                    let sheet = sheet.unwrap_or_else(|| self.active_sheet_name());
+                    self.vim_jump(Location { sheet, cell }, backend);
+                }
+                CmdLine::Unknown(text) => {
+                    self.error = Some(format!("Not a cell address: {text}"));
+                }
+            },
+        }
+    }
+
+    /// The active sheet's name, or empty for a workbook with none.
+    fn active_sheet_name(&self) -> String {
+        sheets::active_sheet_name(&self.session).unwrap_or_default()
+    }
+
+    /// Where the cursor is now, as a mark/jumplist entry.
+    fn vim_location(&self) -> Location {
+        Location {
+            sheet: self.active_sheet_name(),
+            cell: self.grid.cursor,
+        }
+    }
+
+    /// Jump to `target`, recording the current location on the jumplist
+    /// first (vim's own rule for marks, `gd`, `:` gotos, `G`, …).
+    fn vim_jump(&mut self, target: Location, backend: &dyn Backend) {
+        let here = self.vim_location();
+        if here != target {
+            self.vim.jumps.record(here);
+        }
+        self.vim_go_to(&target, backend);
+    }
+
+    /// Move to `target`, switching sheets first when it's on another
+    /// one. A sheet that no longer exists is reported, not guessed at.
+    fn vim_go_to(&mut self, target: &Location, backend: &dyn Backend) {
+        if target.sheet != self.active_sheet_name() {
+            let Some(index) = self.sheet_names().iter().position(|s| *s == target.sheet) else {
+                self.error = Some(format!("No sheet named {}", target.sheet));
+                return;
+            };
+            if let Err(e) = self.activate_sheet(index) {
+                self.error = Some(e.to_string());
+                return;
+            }
+        }
+        let cell = (
+            target.cell.0.min(self.grid.row_count.saturating_sub(1)),
+            target.cell.1.min(self.grid.col_count.saturating_sub(1)),
+        );
+        self.go_to_cell(cell, backend);
+    }
+
+    /// `gd`: the first range `formulas.tracePrecedents` reports for the
+    /// cursor cell, on whichever sheet it lives.
+    fn vim_go_to_precedent(&mut self, backend: &dyn Backend) {
+        let a1 = self.cursor().a1();
+        let first = self
+            .execute("formulas.tracePrecedents", json!({ "cell": a1 }))
+            .ok()
+            .and_then(|v| v.as_array().and_then(|a| a.first().cloned()));
+        let Some(first) = first else {
+            self.error = Some(format!("No precedents for {a1}"));
+            return;
+        };
+        let start = first
+            .get("range")
+            .and_then(Value::as_str)
+            .and_then(|r| r.split(':').next())
+            .map(|r| r.replace('$', ""))
+            .and_then(|r| Address::parse(&r));
+        let Some(start) = start else {
+            self.error = Some(format!("No precedents for {a1}"));
+            return;
+        };
+        let sheet = first
+            .get("sheet")
+            .and_then(Value::as_str)
+            .map_or_else(|| self.active_sheet_name(), str::to_owned);
+        self.vim_jump(
+            Location {
+                sheet,
+                cell: (start.row as usize, start.col as usize),
+            },
+            backend,
+        );
+    }
+
+    /// Resolve and apply one motion: build the [`MotionCtx`] it needs
+    /// (reading the used range through `sheet.read` only when the motion
+    /// looks at cell contents), move the cursor, and keep it on screen.
+    /// The page motions scroll the view by the same number of rows the
+    /// cursor moves, as vim's `Ctrl-d`/`Ctrl-f` do.
+    fn vim_motion(&mut self, motion: Motion, count: Option<usize>, backend: &dyn Backend) {
+        let layout = Self::grid_layout(&self.grid, backend, self.grid_rect(backend)).layout;
+        let visible: Vec<usize> = layout
+            .rows
+            .iter()
+            .skip(layout.frozen_rows)
+            .filter(|r| r.start + r.size <= layout.viewport_height + 0.01)
+            .map(|r| r.index)
+            .collect();
+        let (row, col) = self.grid.cursor;
+        let data = if motion.needs_data() {
+            self.execute("sheet.read", json!({ "formatted": true }))
+                .map(|v| Occupancy::from_sheet_read(&v))
+                .unwrap_or_default()
+        } else {
+            Occupancy::default()
+        };
+        let ctx = MotionCtx {
+            row_count: self.grid.row_count,
+            col_count: self.grid.col_count,
+            view_top: visible.first().copied().unwrap_or(row),
+            view_bottom: visible.last().copied().unwrap_or(row),
+            data,
+        };
+        let target = vim::resolve(motion, count, (row, col), &ctx);
+        if motion.is_jump() && target != (row, col) {
+            let here = self.vim_location();
+            self.vim.jumps.record(here);
+        }
+        if matches!(
+            motion,
+            Motion::HalfPageDown | Motion::HalfPageUp | Motion::PageDown | Motion::PageUp
+        ) {
+            let max_scroll = self
+                .grid
+                .row_count
+                .saturating_sub(self.grid.frozen_rows + 1);
+            self.grid.row_scroll = if target.0 >= row {
+                self.grid.row_scroll + (target.0 - row)
+            } else {
+                self.grid.row_scroll.saturating_sub(row - target.0)
+            }
+            .min(max_scroll);
+        }
+        self.go_to_cell(target, backend);
     }
 
     /// Excel-style keymap: classifies one `UiEvent` into an [`Action`], or
