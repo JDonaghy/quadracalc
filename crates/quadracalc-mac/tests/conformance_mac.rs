@@ -400,3 +400,33 @@ fn mac_key_mappings_are_editable_under_either_keymap() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::key_mappings_are_editable_under_either_keymap(&mut driver);
 }
+
+#[test]
+fn mac_vim_cell_editor_runs_normal_mode_commands() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_cell_editor_runs_normal_mode_commands(&mut driver);
+}
+
+#[test]
+fn mac_vim_cell_editor_repeats_and_undoes_within_the_edit() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_cell_editor_repeats_and_undoes_within_the_edit(&mut driver);
+}
+
+#[test]
+fn mac_vim_second_escape_cancels_the_edit() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_second_escape_cancels_the_edit(&mut driver);
+}
+
+#[test]
+fn mac_vim_f2_edits_in_insert_mode_at_the_end() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_f2_edits_in_insert_mode_at_the_end(&mut driver);
+}
+
+#[test]
+fn mac_vim_point_mode_keeps_insert_mode() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_point_mode_keeps_insert_mode(&mut driver);
+}

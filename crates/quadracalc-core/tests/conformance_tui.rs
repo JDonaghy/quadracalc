@@ -638,3 +638,33 @@ fn tui_key_mappings_are_editable_under_either_keymap() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::key_mappings_are_editable_under_either_keymap(&mut driver);
 }
+
+#[test]
+fn tui_vim_cell_editor_runs_normal_mode_commands() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_cell_editor_runs_normal_mode_commands(&mut driver);
+}
+
+#[test]
+fn tui_vim_cell_editor_repeats_and_undoes_within_the_edit() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_cell_editor_repeats_and_undoes_within_the_edit(&mut driver);
+}
+
+#[test]
+fn tui_vim_second_escape_cancels_the_edit() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_second_escape_cancels_the_edit(&mut driver);
+}
+
+#[test]
+fn tui_vim_f2_edits_in_insert_mode_at_the_end() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_f2_edits_in_insert_mode_at_the_end(&mut driver);
+}
+
+#[test]
+fn tui_vim_point_mode_keeps_insert_mode() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_point_mode_keeps_insert_mode(&mut driver);
+}

@@ -2102,3 +2102,107 @@ pub fn key_mappings_are_editable_under_either_keymap<D: ConformanceDriver + Driv
         "a map line typed into the palette should define the mapping"
     );
 }
+
+/// Switch to the vim keymap through the command palette, the same path
+/// [`keymap_toggle_swaps_the_status_bar_mode_badge`] covers. Private:
+/// not a scenario of its own.
+fn switch_to_vim_keymap<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Keymap");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("NORMAL"),
+        "the vim keymap should now be active"
+    );
+}
+
+/// Under the vim keymap, `c` opens a cell edit in Insert mode (the
+/// idle grid runs `crate::vim`'s normal mode, so every edit in these
+/// scenarios opens with `c`), typing inserts, `Esc` steps back to
+/// Normal mode without leaving the cell, and Normal-mode commands
+/// (`0`, `x`) edit the in-progress text before `Enter` commits it.
+/// Needs a blank `CalcApp::new()` as its fixture.
+pub fn vim_cell_editor_runs_normal_mode_commands<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    switch_to_vim_keymap(d);
+    d.type_text("chello");
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(
+        d.screen_has("hello"),
+        "the first Escape should only leave Insert mode, keeping the edit open"
+    );
+    d.type_text("0x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("ello") && !d.screen_has("hello"),
+        "`0x` should delete the first character and Enter should commit the result"
+    );
+}
+
+/// Under the vim keymap, `.` repeats the last change and `u` undoes it,
+/// both within a single cell edit. Needs a blank `CalcApp::new()` as its
+/// fixture.
+pub fn vim_cell_editor_repeats_and_undoes_within_the_edit<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    switch_to_vim_keymap(d);
+    d.type_text("cqwer");
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    // `x` on the last character, `.` repeats it, `u` undoes the repeat.
+    d.type_text("x.u");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("qwe") && !d.screen_has("qwer"),
+        "`x` then `.` then `u` should leave exactly one character deleted"
+    );
+}
+
+/// Under the vim keymap, a second `Esc` (from Normal mode) cancels the
+/// edit, discarding its text. Needs a blank `CalcApp::new()` as its
+/// fixture.
+pub fn vim_second_escape_cancels_the_edit<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    switch_to_vim_keymap(d);
+    d.type_text("czzz");
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(d.screen_has("zzz"), "the first Escape keeps the edit open");
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(
+        !d.screen_has("zzz"),
+        "a second Escape from Normal mode should cancel the edit"
+    );
+}
+
+/// Under the vim keymap, F2 opens the cell's existing text in Insert
+/// mode with the caret at its end. Needs a blank `CalcApp::new()` as
+/// its fixture.
+pub fn vim_f2_edits_in_insert_mode_at_the_end<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    switch_to_vim_keymap(d);
+    d.type_text("chi");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    ConformanceDriver::press_named(d, NamedKey::Up);
+    ConformanceDriver::press_named(d, NamedKey::F(2));
+    d.type_text("yo");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("hiyo"),
+        "F2 should append to the existing text in Insert mode"
+    );
+}
+
+/// Under the vim keymap, formula point mode (an arrow inserting a cell
+/// reference) leaves the vim session in Insert mode, so the operator
+/// typed next is inserted rather than run as a Normal-mode command.
+/// Needs a blank `CalcApp::new()` as its fixture.
+pub fn vim_point_mode_keeps_insert_mode<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    switch_to_vim_keymap(d);
+    d.type_text("c4242");
+    ConformanceDriver::press_named(d, NamedKey::Enter); // A1 committed, cursor on A2
+    d.type_text("c=");
+    ConformanceDriver::press_named(d, NamedKey::Up); // points at A1
+    assert!(d.screen_has("=A1"), "the arrow should insert a reference");
+    d.type_text("*2");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("8484"),
+        "the formula =A1*2 should commit and evaluate"
+    );
+}

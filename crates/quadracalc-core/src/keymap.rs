@@ -3,9 +3,11 @@
 //! [`Keymap`] is which keyboard layer a session is currently driving —
 //! `Excel`, this app's own default, or `Vim`, whose normal-mode grid
 //! navigation lives in `crate::vim` (and whose mode names the status
-//! bar's badge shows, `crate::app::Mode::badge`). The switch itself is
-//! the `keymap.toggle` command id, a View menu item and a
-//! command-palette row (`crate::palette`).
+//! bar's badge shows, `crate::app::Mode::badge`). Under `Vim` the cell
+//! editor and the formula bar also edit through `quadraui`'s single-line
+//! vim `Keymap` (`CellGrid::edit_keymap`, wired in `CalcApp::set_keymap`).
+//! The switch itself is the `keymap.toggle` command id, a View menu item
+//! and a command-palette row (`crate::palette`).
 //!
 //! The *startup* default is a separate, persisted thing from the
 //! runtime switch: [`default_keymap_setting_path`] names a small JSON
@@ -32,8 +34,7 @@ use serde_json::json;
 
 /// Which keyboard layer a session is driving. `Excel` is this app's own
 /// default (`Default` impl below, and [`load_keymap_setting`]'s
-/// fallback). `Vim` routes grid keys through `crate::vim`'s normal
-/// mode.
+/// fallback) — see this module's own top doc for what `Vim` changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Keymap {
     #[default]
