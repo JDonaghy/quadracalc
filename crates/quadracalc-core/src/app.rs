@@ -4147,11 +4147,20 @@ impl CalcApp {
     /// Snapshot `bounds` (inclusive, 0-based `(top, left, bottom,
     /// right)`) into register `reg` as a [`RegisterSnapshot`], and
     /// return the row/column range string (`"5:5"`/`"B:C"`) the caller
-    /// needs for its own structural command. The unnamed register also
-    /// mirrors onto the engine's own clipboard (`clipboard::copy`), so a
-    /// later `p`/`P` from it gets the engine's own relative-reference
-    /// adjustment the way Excel-mode Ctrl+C/Ctrl+V does; a named
-    /// register's own paste can't (see `crate::vim`'s module doc).
+    /// needs for its own structural command.
+    ///
+    /// The unnamed register also arms the engine's own clipboard
+    /// (`edit.copy`, called with this *same* whole-line range string —
+    /// not a cell-range built from `self.grid`'s own cursor/selection,
+    /// which `Self::sync_selection` bounds to `self.grid.col_count`'s
+    /// UI window, not the sheet's real width — so the engine's own
+    /// `RangeRef::is_full_rows`/`is_full_cols` sees a genuine whole
+    /// line and `home.insertCopiedCells` inserts a whole row/column
+    /// rather than shifting a `col_count`-wide block of cells). That's
+    /// what lets `Self::vim_paste` get the engine's own relative-
+    /// reference adjustment on paste the way Excel-mode Ctrl+C/Ctrl+V
+    /// does; a named register's own paste can't (see `crate::vim`'s
+    /// module doc).
     fn vim_capture_lines(
         &mut self,
         reg: char,
@@ -4179,9 +4188,12 @@ impl CalcApp {
             .collect();
         self.vim.set_register(reg, RegisterSnapshot { axis, rows });
         if reg == vim::DEFAULT_REGISTER {
-            self.grid.cursor = (top, left);
-            self.grid.selection_anchor = Some((bottom, right));
-            clipboard::copy(self, backend)?;
+            let result = self.execute("edit.copy", json!({ "range": range }))?;
+            if let Some(text) = result.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                backend.services().clipboard().write_text(text);
+            }
         }
         Ok(range)
     }
@@ -4248,9 +4260,7 @@ impl CalcApp {
             self.error = Some(e.to_string());
             return;
         }
-        // A yank never moves the cursor — `vim_capture_lines` only
-        // moved it to sync a selection for `clipboard::copy`'s own
-        // benefit.
+        // A yank never moves the cursor.
         self.go_to_cell((orig_row, orig_col), backend);
     }
 
@@ -4273,47 +4283,57 @@ impl CalcApp {
         };
         let count = snapshot.line_count().max(1);
         let (orig_row, orig_col) = self.grid.cursor;
-        let (row0, col0, insert) = match snapshot.axis {
-            Axis::Rows => {
-                let at = if after { orig_row + 1 } else { orig_row };
-                let range = format!("{}:{}", at + 1, at + count);
-                (at, 0, self.execute("home.insertRows", json!({ "rows": range })))
-            }
-            Axis::Cols => {
-                let at = if after { orig_col + 1 } else { orig_col };
-                let range = format!(
-                    "{}:{}",
-                    column_label(at as u32),
-                    column_label((at + count - 1) as u32)
-                );
-                (
-                    0,
-                    at,
-                    self.execute("home.insertColumns", json!({ "cols": range })),
-                )
-            }
+        let (row0, col0) = match snapshot.axis {
+            Axis::Rows => (if after { orig_row + 1 } else { orig_row }, 0),
+            Axis::Cols => (0, if after { orig_col + 1 } else { orig_col }),
         };
-        if let Err(e) = insert {
-            self.error = Some(e.to_string());
-            return;
-        }
-        let fill = if reg == vim::DEFAULT_REGISTER {
-            let anchor = Address::new(row0 as u32, col0 as u32).a1();
-            self.execute("edit.paste", json!({ "at": anchor }))
-        } else {
-            let height = snapshot.rows.len().max(1);
-            let width = snapshot.rows.first().map_or(1, Vec::len).max(1);
-            let dest = format!(
-                "{}:{}",
-                Address::new(row0 as u32, col0 as u32).a1(),
-                Address::new((row0 + height - 1) as u32, (col0 + width - 1) as u32).a1()
-            );
+        let at = Address::new(row0 as u32, col0 as u32).a1();
+        // The unnamed register's own insert-and-fill is one atomic
+        // engine command, not "insert blank lines, then paste over
+        // them" (`home.insertRows`/`Cols` would otherwise cancel the
+        // engine's own clipboard the moment it runs — see `sheet.rs`'s
+        // own `cancel_copy_mode`, which every structural insert calls —
+        // leaving nothing left for the paste half to read).
+        let result = if reg == vim::DEFAULT_REGISTER {
+            let shift = match snapshot.axis {
+                Axis::Rows => "down",
+                Axis::Cols => "right",
+            };
             self.execute(
-                "range.setValues",
-                json!({ "range": dest, "values": snapshot.rows, "parse": false }),
+                "home.insertCopiedCells",
+                json!({ "at": at, "shift": shift }),
             )
+        } else {
+            let insert = match snapshot.axis {
+                Axis::Rows => self.execute(
+                    "home.insertRows",
+                    json!({ "rows": format!("{}:{}", row0 + 1, row0 + count) }),
+                ),
+                Axis::Cols => self.execute(
+                    "home.insertColumns",
+                    json!({
+                        "cols": format!(
+                            "{}:{}",
+                            column_label(col0 as u32),
+                            column_label((col0 + count - 1) as u32)
+                        )
+                    }),
+                ),
+            };
+            insert.and_then(|_| {
+                let height = snapshot.rows.len().max(1);
+                let width = snapshot.rows.first().map_or(1, Vec::len).max(1);
+                let dest = format!(
+                    "{at}:{}",
+                    Address::new((row0 + height - 1) as u32, (col0 + width - 1) as u32).a1()
+                );
+                self.execute(
+                    "range.setValues",
+                    json!({ "range": dest, "values": snapshot.rows, "parse": false }),
+                )
+            })
         };
-        if let Err(e) = fill {
+        if let Err(e) = result {
             self.error = Some(e.to_string());
             return;
         }
@@ -7550,5 +7570,189 @@ mod tests {
         assert_eq!(app.cursor().row, 0);
         vim_keys(&mut app, &mut b, "M");
         assert_eq!(app.cursor().row, bottom / 2);
+    }
+
+    /// `x` clears the cursor cell in place — no row/column shift, the
+    /// other cells around it keep their own positions.
+    #[test]
+    fn vim_x_clears_the_cursor_cell_only() {
+        let (mut app, mut b) = vim_app();
+        assert_eq!(app.cell_input("A1"), "Item");
+        vim_keys(&mut app, &mut b, "x");
+        assert_eq!(app.cell_input("A1"), "");
+        assert_eq!(app.cell_input("B1"), "Cost", "x never shifts a neighbor");
+    }
+
+    /// `dd` is a structural delete: the row disappears and every row
+    /// below it shifts up, not just the cursor cell's own content.
+    #[test]
+    fn vim_dd_deletes_the_row_with_shift() {
+        let (mut app, mut b) = vim_app();
+        // Cursor starts on A1 ("Item"/"Cost"); A2 is "Hosting".
+        assert_eq!(app.cell_input("A2"), "Hosting");
+        vim_keys(&mut app, &mut b, "jdd");
+        assert_eq!(
+            app.cell_input("A2"),
+            "Domains",
+            "the row below should have shifted up into A2"
+        );
+    }
+
+    /// `dc` is `dd`'s column-wise twin: the column disappears and every
+    /// column to its right shifts left.
+    #[test]
+    fn vim_dc_deletes_the_column_with_shift() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "dc");
+        assert_eq!(
+            app.cell_input("A1"),
+            "Cost",
+            "column B should have shifted left into A"
+        );
+    }
+
+    /// `yy`/`p` round-trip a row's own formula with the engine's own
+    /// relative-reference adjustment, the same as Excel-mode Ctrl+C/
+    /// Ctrl+V — because the unnamed register mirrors onto the engine's
+    /// clipboard (`crate::vim`'s module doc).
+    #[test]
+    fn vim_yy_and_p_adjust_formula_references() {
+        let (mut app, mut b) = vim_app();
+        app.set_cell("A10", "=A1").unwrap();
+        app.go_to_cell((9, 0), &b); // A10
+        vim_keys(&mut app, &mut b, "yyp");
+        assert_eq!(
+            app.cell_input("A11"),
+            "=A2",
+            "pasting one row down should shift the formula's reference"
+        );
+    }
+
+    /// A named register's paste writes its formula back unadjusted —
+    /// the documented limitation in `crate::vim`'s module doc, not a
+    /// bug.
+    #[test]
+    fn vim_named_register_paste_does_not_adjust_formulas() {
+        let (mut app, mut b) = vim_app();
+        app.set_cell("A10", "=A1").unwrap();
+        app.go_to_cell((9, 0), &b); // A10
+        vim_keys(&mut app, &mut b, "\"ayy");
+        vim_keys(&mut app, &mut b, "\"ap");
+        assert_eq!(
+            app.cell_input("A11"),
+            "=A1",
+            "a named register's paste keeps the formula exactly as captured"
+        );
+    }
+
+    /// `c` clears the cursor cell and opens it for editing; committing
+    /// the edit writes the typed text, and `.` replays that same text
+    /// onto wherever the cursor is now.
+    #[test]
+    fn vim_c_opens_an_edit_and_dot_repeats_the_typed_text() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "c");
+        assert!(app.grid.editing.is_some());
+        assert_eq!(app.cell_input("A1"), "", "c should have cleared A1 first");
+        vim_keys(&mut app, &mut b, "Hi");
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert_eq!(app.cell_input("A1"), "Hi");
+        // Enter also moves the cursor down a row, same as a plain
+        // spreadsheet's own Enter (`CellEditMode::Enter`'s own doc) —
+        // the cursor is on A2 here, not A1.
+        vim_keys(&mut app, &mut b, "l."); // move to B2, repeat the change
+        assert_eq!(app.cell_input("B2"), "Hi");
+    }
+
+    /// `o`/`O` insert a blank row below/above the cursor row and move
+    /// the cursor onto it — never opening an edit (`crate::vim`'s
+    /// module doc).
+    #[test]
+    fn vim_o_and_capital_o_insert_rows() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "o");
+        assert_eq!(app.cursor().a1(), "A2");
+        assert_eq!(app.cell_input("A2"), "");
+        assert_eq!(
+            app.cell_input("A3"),
+            "Hosting",
+            "the old A2 should have shifted down"
+        );
+        assert!(app.grid.editing.is_none(), "o never opens an edit");
+        vim_keys(&mut app, &mut b, "O");
+        assert_eq!(app.cursor().a1(), "A2");
+        assert_eq!(app.cell_input("A3"), "");
+    }
+
+    /// `u`/`Ctrl-r` run the engine's own undo/redo.
+    #[test]
+    fn vim_u_and_ctrl_r_undo_and_redo() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "x");
+        assert_eq!(app.cell_input("A1"), "");
+        vim_keys(&mut app, &mut b, "u");
+        assert_eq!(app.cell_input("A1"), "Item", "u should undo the clear");
+        vim_ctrl(&mut app, &mut b, 'r');
+        assert_eq!(app.cell_input("A1"), "", "Ctrl-r should redo it");
+    }
+
+    /// `Ctrl-a`/`Ctrl-x` bump a numeric cell by a count, and `.`
+    /// replays the same bump (substituting a fresh count when given).
+    #[test]
+    fn vim_ctrl_a_and_ctrl_x_bump_numbers_and_dot_repeats() {
+        let (mut app, mut b) = vim_app();
+        app.go_to_cell((2, 1), &b); // B3, "9"
+        vim_ctrl(&mut app, &mut b, 'a');
+        assert_eq!(app.cell_input("B3"), "10");
+        vim_keys(&mut app, &mut b, ".");
+        assert_eq!(app.cell_input("B3"), "11");
+        vim_keys(&mut app, &mut b, "5.");
+        assert_eq!(
+            app.cell_input("B3"),
+            "16",
+            "a fresh count before `.` should override the recorded one"
+        );
+        vim_ctrl(&mut app, &mut b, 'x');
+        assert_eq!(app.cell_input("B3"), "15");
+    }
+
+    /// `q`/`@` record and replay raw keystrokes — including a `c` edit,
+    /// which only `CalcApp::handle`'s own top-level capture sees (not
+    /// `VimState::feed` alone, since those keystrokes never reach it).
+    #[test]
+    fn vim_macro_records_and_replays_a_cell_edit() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "qa"); // start recording into "a
+        vim_keys(&mut app, &mut b, "cHi");
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+        vim_keys(&mut app, &mut b, "l"); // move right, still recording
+        vim_keys(&mut app, &mut b, "q"); // stop
+        assert_eq!(app.cell_input("A1"), "Hi");
+        // Enter also moves the cursor down a row (same as
+        // `vim_c_opens_an_edit_and_dot_repeats_the_typed_text`), so `l`
+        // lands on B2, not B1.
+        assert_eq!(app.cursor().a1(), "B2");
+
+        vim_keys(&mut app, &mut b, "@a");
+        assert_eq!(
+            app.cell_input("B2"),
+            "Hi",
+            "replaying the macro should redo the same cell edit at the new cursor"
+        );
+        assert_eq!(app.cursor().a1(), "C3");
     }
 }
