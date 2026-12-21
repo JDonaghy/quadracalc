@@ -375,3 +375,11 @@ fn gtk_vim_macro_records_and_replays() {
     let mut driver = GtkDriver::new(app, W, H);
     scenarios::vim_macro_records_and_replays(&mut driver);
 }
+
+#[test]
+fn gtk_vim_visual_modes_select_and_operate_on_the_grid() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = GtkDriver::new(app, W, H);
+    scenarios::vim_visual_modes_select_and_operate_on_the_grid(&mut driver);
+}

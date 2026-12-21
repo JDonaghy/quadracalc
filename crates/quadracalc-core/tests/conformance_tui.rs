@@ -608,3 +608,11 @@ fn tui_vim_macro_records_and_replays() {
     let mut driver = TuiDriver::new(app, 80, 24);
     scenarios::vim_macro_records_and_replays(&mut driver);
 }
+
+#[test]
+fn tui_vim_visual_modes_select_and_operate_on_the_grid() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = TuiDriver::new(app, 80, 20);
+    scenarios::vim_visual_modes_select_and_operate_on_the_grid(&mut driver);
+}

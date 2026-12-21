@@ -374,3 +374,11 @@ fn win_vim_macro_records_and_replays() {
     let mut driver = WinDriver::new(app, W, H);
     scenarios::vim_macro_records_and_replays(&mut driver);
 }
+
+#[test]
+fn win_vim_visual_modes_select_and_operate_on_the_grid() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = WinDriver::new(app, W, H);
+    scenarios::vim_visual_modes_select_and_operate_on_the_grid(&mut driver);
+}
