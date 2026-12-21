@@ -25,7 +25,7 @@ mod scenarios;
 
 use quadraui::macos::testing::MacDriver;
 
-use quadracalc_core::{CalcApp, agent};
+use quadracalc_core::{CalcApp, Keymap, agent};
 
 /// macOS's native unit is the point (≈pixel at 1.0 backing scale), not
 /// the TUI cell — these are sized to comfortably fit the same `CalcApp`
@@ -345,4 +345,12 @@ fn mac_file_backstage_opens_and_routes_nav_and_cards() {
 fn mac_keymap_toggle_swaps_the_status_bar_mode_badge() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}
+
+#[test]
+fn mac_vim_counts_and_command_line_goto() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = MacDriver::new(app, W, H);
+    scenarios::vim_counts_and_command_line_goto(&mut driver);
 }

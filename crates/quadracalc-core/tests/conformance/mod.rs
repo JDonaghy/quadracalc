@@ -1808,3 +1808,28 @@ impl Drop for ScratchRecentStore {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+
+/// Vim normal mode over the grid: `5j` moves five rows down, and the `:`
+/// command line shows what's typed and jumps to that cell on Enter.
+/// Needs a blank `CalcApp::new()` with `CalcApp::set_keymap(Keymap::Vim)`
+/// as its fixture, so the only place a cell name like `A6` appears on
+/// screen is the status bar's own selection label.
+pub fn vim_counts_and_command_line_goto<D: ConformanceDriver>(d: &mut D) {
+    assert!(d.screen_has("NORMAL"));
+    d.type_text("5j");
+    assert!(d.screen_has("A6"), "5j should move the cursor to A6");
+    d.type_text("2l");
+    assert!(d.screen_has("C6"), "2l should move two columns right");
+    d.type_text(":D12");
+    assert!(
+        d.screen_has(":D12"),
+        "the vim command line should show what's typed"
+    );
+    d.press_named(NamedKey::Enter);
+    assert!(d.screen_has("D12"), ":D12 should jump to D12");
+    assert!(!d.screen_has(":D12"), "Enter should close the command line");
+    assert!(
+        d.screen_has("NORMAL"),
+        "`:` opens vim's command line, not the palette, and stays in normal mode"
+    );
+}

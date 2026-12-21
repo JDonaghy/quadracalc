@@ -1,14 +1,11 @@
 //! The Excel/vim keymap switch.
 //!
 //! [`Keymap`] is which keyboard layer a session is currently driving —
-//! `Excel`, this app's own default and (today) its only fully-
-//! implemented keymap, or `Vim`, which for now only changes the status
-//! bar's own mode badge (`crate::app::Mode::badge`): vim's actual
-//! chords wait on quadraui#3580's shared binding/command-naming
-//! decision across vimcode, quadpad and quadracalc, so this crate ships
-//! only the switch itself — the `keymap.toggle` command id, a View menu
-//! item and a command-palette row (`crate::palette`) — until that
-//! lands.
+//! `Excel`, this app's own default, or `Vim`, whose normal-mode grid
+//! navigation lives in `crate::vim` (and whose mode names the status
+//! bar's badge shows, `crate::app::Mode::badge`). The switch itself is
+//! the `keymap.toggle` command id, a View menu item and a
+//! command-palette row (`crate::palette`).
 //!
 //! The *startup* default is a separate, persisted thing from the
 //! runtime switch: [`default_keymap_setting_path`] names a small JSON
@@ -35,8 +32,8 @@ use serde_json::json;
 
 /// Which keyboard layer a session is driving. `Excel` is this app's own
 /// default (`Default` impl below, and [`load_keymap_setting`]'s
-/// fallback) — see this module's own top doc for why `Vim` doesn't yet
-/// change anything beyond the status bar's mode badge.
+/// fallback). `Vim` routes grid keys through `crate::vim`'s normal
+/// mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Keymap {
     #[default]
