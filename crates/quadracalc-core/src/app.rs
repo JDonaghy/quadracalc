@@ -45,7 +45,7 @@ use quadraui::{
 use serde_json::{Value, json};
 
 use crate::action::Action;
-use crate::address::Address;
+use crate::address::{Address, column_label};
 use crate::agent;
 use crate::cell_style;
 use crate::chart_view;
@@ -66,7 +66,10 @@ use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
 use crate::ui_requests;
-use crate::vim::{self, CmdLine, Location, Motion, MotionCtx, Occupancy, VimCommand, VimState};
+use crate::vim::{
+    self, Axis, CmdLine, LastChange, Location, Motion, MotionCtx, Occupancy, RegisterSnapshot,
+    VimCommand, VimState,
+};
 
 /// Rows in the demo sheet — far more than any terminal or window shows at
 /// once, so scrolling to a distant row exercises `CellGrid`'s own
@@ -220,6 +223,15 @@ pub struct CalcApp {
     /// pending prefix, the `:` command line, marks and the jumplist.
     /// Only read while `keymap` is `Keymap::Vim` (see `crate::vim`).
     vim: VimState,
+    /// Set while `c` has cleared the cursor cell and opened it for
+    /// editing — `CellEditCommitted`'s own handler reads this to decide
+    /// whether to record a `LastChange::ChangeCell` for `.`, then always
+    /// clears it, committed or not.
+    vim_pending_change: bool,
+    /// `@`'s own recursion guard: a macro that plays itself (directly or
+    /// through another one) stops here instead of overflowing the
+    /// stack.
+    vim_macro_depth: usize,
     /// Which ribbon tab's `Toolbar` `render` paints below the tab strip
     /// — `None` until the user clicks a different tab, same shape as
     /// `ribbon_visible`. `Self::resolved_ribbon_active_tab` is the one
@@ -563,6 +575,8 @@ impl CalcApp {
             ribbon_visible: None,
             keymap: Keymap::default(),
             vim: VimState::default(),
+            vim_pending_change: false,
+            vim_macro_depth: 0,
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
             ribbon_focus: None,
@@ -2762,6 +2776,17 @@ impl AppLogic for CalcApp {
 
     fn handle(&mut self, event: UiEvent, backend: &mut dyn Backend) -> Reaction {
         self.error = None;
+        // A `q`-recorded macro's own keystrokes include whatever a cell
+        // edit it opened (`c<text><Enter>`) typed — those never reach
+        // `VimState::feed` at all (`Self::route_to_vim`'s own `editing.
+        // is_none()` guard), so this is the only place that sees them
+        // uniformly. `record_key` is a no-op unless `q` is actually
+        // recording, so this costs nothing the rest of the time.
+        if let UiEvent::KeyPressed { key, modifiers, .. } = &event
+            && self.grid.editing.is_some()
+        {
+            self.vim.record_key(key.clone(), *modifiers);
+        }
         // The File backstage is the most modal overlay this app has —
         // more so than the quit dialog just below, since the whole sheet
         // view is hidden while it's up (see `Self::render`'s own
@@ -3643,6 +3668,18 @@ impl AppLogic for CalcApp {
     }
 }
 
+/// `Ctrl-a`/`Ctrl-x`'s own number-to-input-text step: a whole number
+/// types back as a plain integer (`5`, not `5.0`) so a repeated bump
+/// doesn't grow a `.0` tail the cell never had; anything else keeps
+/// its full precision.
+fn vim_format_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        n.to_string()
+    }
+}
+
 impl CalcApp {
     /// The unit system `backend` lays primitives out in — what
     /// [`CellGrid::handle`]'s host reports through
@@ -3782,6 +3819,9 @@ impl CalcApp {
                 let a1 = Address::new(row as u32, col as u32).a1();
                 match self.set_cell(&a1, &text) {
                     Ok(()) => {
+                        if std::mem::take(&mut self.vim_pending_change) {
+                            self.vim.last_change = Some(LastChange::ChangeCell { text });
+                        }
                         self.grid.editing = None;
                         self.grid.edit_mode = CellEditMode::Enter;
                         self.point_mode = None;
@@ -3811,6 +3851,9 @@ impl CalcApp {
             // the grid or the formula bar, neither owns the (now gone)
             // caret any more.
             CellGridEvent::CellEditCancelled { .. } => {
+                // Escape leaves whatever `.` last replayed alone — a
+                // cancelled `c` never counts as the change it opened.
+                self.vim_pending_change = false;
                 self.grid.editing = None;
                 self.grid.edit_mode = CellEditMode::Enter;
                 self.point_mode = None;
@@ -3845,7 +3888,16 @@ impl CalcApp {
         let UiEvent::KeyPressed { key, modifiers, .. } = event else {
             return None;
         };
-        let command = self.vim.feed(key, modifiers)?;
+        // Captured before `feed` runs, since a key that starts
+        // recording (`q` + a register letter) or ends it (a bare `q`)
+        // isn't itself part of what gets replayed — see
+        // `VimState::record_key`'s own doc.
+        let was_recording = self.vim.is_recording();
+        let command = self.vim.feed(key, modifiers);
+        if was_recording && !matches!(command, Some(VimCommand::StopMacro)) {
+            self.vim.record_key(key.clone(), *modifiers);
+        }
+        let command = command?;
         self.apply_vim_command(command, backend);
         self.refresh(backend);
         Some(Reaction::Redraw)
@@ -3915,6 +3967,29 @@ impl CalcApp {
                     self.error = Some(format!("Not a cell address: {text}"));
                 }
             },
+            VimCommand::ClearCells { count } => self.vim_clear_cells(count.unwrap_or(1)),
+            VimCommand::DeleteLines {
+                axis,
+                count,
+                register,
+            } => self.vim_delete_lines(axis, count.unwrap_or(1), register, backend),
+            VimCommand::YankRows { count, register } => {
+                self.vim_yank_rows(count.unwrap_or(1), register, backend)
+            }
+            VimCommand::PasteAfter { register } => self.vim_paste(register, true, backend),
+            VimCommand::PasteBefore { register } => self.vim_paste(register, false, backend),
+            VimCommand::ChangeCell => self.vim_change_cell(),
+            VimCommand::InsertRowBelow => self.vim_insert_row(true, backend),
+            VimCommand::InsertRowAbove => self.vim_insert_row(false, backend),
+            VimCommand::Undo => self.vim_undo_redo(true),
+            VimCommand::Redo => self.vim_undo_redo(false),
+            VimCommand::Increment { count } => self.vim_bump(false, count.unwrap_or(1)),
+            VimCommand::Decrement { count } => self.vim_bump(true, count.unwrap_or(1)),
+            VimCommand::RepeatChange { count } => self.vim_repeat_change(count, backend),
+            VimCommand::StartMacro(_) | VimCommand::StopMacro => {}
+            VimCommand::PlayMacro { register, count } => {
+                self.vim_play_macro(register, count.unwrap_or(1), backend);
+            }
         }
     }
 
@@ -4046,6 +4121,345 @@ impl CalcApp {
             .min(max_scroll);
         }
         self.go_to_cell(target, backend);
+    }
+
+    /// `x`: clear `count` cells rightward from the cursor, in place —
+    /// never a structural delete (see `crate::vim`'s module doc).
+    fn vim_clear_cells(&mut self, count: usize) {
+        let (row, col) = self.grid.cursor;
+        let last_col = (col + count - 1).min(self.grid.col_count.saturating_sub(1));
+        let range = if last_col == col {
+            Address::new(row as u32, col as u32).a1()
+        } else {
+            format!(
+                "{}:{}",
+                Address::new(row as u32, col as u32).a1(),
+                Address::new(row as u32, last_col as u32).a1()
+            )
+        };
+        if let Err(e) = self.execute("edit.clearContents", json!({ "range": range })) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.vim.last_change = Some(LastChange::ClearCells { count });
+    }
+
+    /// Snapshot `bounds` (inclusive, 0-based `(top, left, bottom,
+    /// right)`) into register `reg` as a [`RegisterSnapshot`], and
+    /// return the row/column range string (`"5:5"`/`"B:C"`) the caller
+    /// needs for its own structural command. The unnamed register also
+    /// mirrors onto the engine's own clipboard (`clipboard::copy`), so a
+    /// later `p`/`P` from it gets the engine's own relative-reference
+    /// adjustment the way Excel-mode Ctrl+C/Ctrl+V does; a named
+    /// register's own paste can't (see `crate::vim`'s module doc).
+    fn vim_capture_lines(
+        &mut self,
+        reg: char,
+        axis: Axis,
+        bounds: (usize, usize, usize, usize),
+        backend: &mut dyn Backend,
+    ) -> anyhow::Result<String> {
+        let (top, left, bottom, right) = bounds;
+        let range = match axis {
+            Axis::Rows => format!("{}:{}", top + 1, bottom + 1),
+            Axis::Cols => format!(
+                "{}:{}",
+                column_label(left as u32),
+                column_label(right as u32)
+            ),
+        };
+        let value = self.execute("sheet.read", json!({ "range": range, "formulas": true }))?;
+        let rows = value
+            .get("values")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.as_array().cloned().unwrap_or_default())
+            .collect();
+        self.vim.set_register(reg, RegisterSnapshot { axis, rows });
+        if reg == vim::DEFAULT_REGISTER {
+            self.grid.cursor = (top, left);
+            self.grid.selection_anchor = Some((bottom, right));
+            clipboard::copy(self, backend)?;
+        }
+        Ok(range)
+    }
+
+    /// `dd`/`dc`: delete `count` lines along `axis` (see `crate::vim`'s
+    /// module doc for why this means a structural shift, not a clear),
+    /// first capturing them into `register` (or the unnamed one) the
+    /// same way `Self::vim_yank_rows` does.
+    fn vim_delete_lines(
+        &mut self,
+        axis: Axis,
+        count: usize,
+        register: Option<char>,
+        backend: &mut dyn Backend,
+    ) {
+        let reg = register.unwrap_or(vim::DEFAULT_REGISTER);
+        let (orig_row, orig_col) = self.grid.cursor;
+        let bounds = match axis {
+            Axis::Rows => {
+                let last = (orig_row + count - 1).min(self.grid.row_count.saturating_sub(1));
+                (orig_row, 0, last, self.grid.col_count.saturating_sub(1))
+            }
+            Axis::Cols => {
+                let last = (orig_col + count - 1).min(self.grid.col_count.saturating_sub(1));
+                (0, orig_col, self.grid.row_count.saturating_sub(1), last)
+            }
+        };
+        let range = match self.vim_capture_lines(reg, axis, bounds, backend) {
+            Ok(range) => range,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let result = match axis {
+            Axis::Rows => self.execute("home.deleteRows", json!({ "rows": range })),
+            Axis::Cols => self.execute("home.deleteColumns", json!({ "cols": range })),
+        };
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+            return;
+        }
+        let cursor_after = (
+            orig_row.min(self.grid.row_count.saturating_sub(1)),
+            orig_col.min(self.grid.col_count.saturating_sub(1)),
+        );
+        self.go_to_cell(cursor_after, backend);
+        self.vim.last_change = Some(LastChange::DeleteLines {
+            axis,
+            count,
+            register: reg,
+        });
+    }
+
+    /// `yy`: yank `count` rows into `register` (or the unnamed one),
+    /// leaving the sheet untouched. There is no column-wise `yc` — see
+    /// `crate::vim`'s module doc for why.
+    fn vim_yank_rows(&mut self, count: usize, register: Option<char>, backend: &mut dyn Backend) {
+        let reg = register.unwrap_or(vim::DEFAULT_REGISTER);
+        let (orig_row, orig_col) = self.grid.cursor;
+        let last = (orig_row + count - 1).min(self.grid.row_count.saturating_sub(1));
+        let bounds = (orig_row, 0, last, self.grid.col_count.saturating_sub(1));
+        if let Err(e) = self.vim_capture_lines(reg, Axis::Rows, bounds, backend) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        // A yank never moves the cursor — `vim_capture_lines` only
+        // moved it to sync a selection for `clipboard::copy`'s own
+        // benefit.
+        self.go_to_cell((orig_row, orig_col), backend);
+    }
+
+    /// `p`/`P`: put register `register` (or the unnamed one)'s last
+    /// yank/delete after (`after`) or before the cursor. A row register
+    /// inserts blank rows and fills them; a column one does the same
+    /// across columns. The unnamed register's fill goes through the
+    /// engine's own `edit.paste` with no `text` of its own, landing on
+    /// whatever `edit.copy` armed its internal clipboard with — the
+    /// same path `clipboard::paste_from_system`'s own fallback takes —
+    /// so a formula's relative references shift the way Excel-mode
+    /// Ctrl+V's does; a named register's fill writes its captured
+    /// formulas back verbatim through `range.setValues` instead (see
+    /// `crate::vim`'s module doc for why).
+    fn vim_paste(&mut self, register: Option<char>, after: bool, backend: &mut dyn Backend) {
+        let reg = register.unwrap_or(vim::DEFAULT_REGISTER);
+        let Some(snapshot) = self.vim.register(reg).cloned() else {
+            self.error = Some(format!("Register \"{reg} is empty"));
+            return;
+        };
+        let count = snapshot.line_count().max(1);
+        let (orig_row, orig_col) = self.grid.cursor;
+        let (row0, col0, insert) = match snapshot.axis {
+            Axis::Rows => {
+                let at = if after { orig_row + 1 } else { orig_row };
+                let range = format!("{}:{}", at + 1, at + count);
+                (at, 0, self.execute("home.insertRows", json!({ "rows": range })))
+            }
+            Axis::Cols => {
+                let at = if after { orig_col + 1 } else { orig_col };
+                let range = format!(
+                    "{}:{}",
+                    column_label(at as u32),
+                    column_label((at + count - 1) as u32)
+                );
+                (
+                    0,
+                    at,
+                    self.execute("home.insertColumns", json!({ "cols": range })),
+                )
+            }
+        };
+        if let Err(e) = insert {
+            self.error = Some(e.to_string());
+            return;
+        }
+        let fill = if reg == vim::DEFAULT_REGISTER {
+            let anchor = Address::new(row0 as u32, col0 as u32).a1();
+            self.execute("edit.paste", json!({ "at": anchor }))
+        } else {
+            let height = snapshot.rows.len().max(1);
+            let width = snapshot.rows.first().map_or(1, Vec::len).max(1);
+            let dest = format!(
+                "{}:{}",
+                Address::new(row0 as u32, col0 as u32).a1(),
+                Address::new((row0 + height - 1) as u32, (col0 + width - 1) as u32).a1()
+            );
+            self.execute(
+                "range.setValues",
+                json!({ "range": dest, "values": snapshot.rows, "parse": false }),
+            )
+        };
+        if let Err(e) = fill {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.go_to_cell((row0, col0), backend);
+        self.vim.last_change = Some(if after {
+            LastChange::PasteAfter { register: reg }
+        } else {
+            LastChange::PasteBefore { register: reg }
+        });
+    }
+
+    /// `c`: clear the cursor cell and open it for editing. The typed
+    /// replacement's own capture for `.` happens later, in
+    /// `Self::apply_grid_event`'s `CellEditCommitted` arm, once the text
+    /// actually exists — `self.vim_pending_change` is the flag that
+    /// tells that arm a vim change opened the edit it's committing.
+    fn vim_change_cell(&mut self) {
+        let a1 = self.cursor().a1();
+        if let Err(e) = self.execute("edit.clearContents", json!({ "range": a1 })) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.start_editing(String::new());
+        self.grid.edit_mode = CellEditMode::Enter;
+        self.vim_pending_change = true;
+    }
+
+    /// `o`/`O`: insert one blank row below/above the cursor row, moving
+    /// the cursor there. Unlike text vim's `o`/`O`, this never opens an
+    /// edit — "insert row" is literally all the issue this shipped
+    /// against asked for.
+    fn vim_insert_row(&mut self, below: bool, backend: &mut dyn Backend) {
+        let row0 = self.grid.cursor.0;
+        let at = if below { row0 + 1 } else { row0 };
+        let range = format!("{}:{}", at + 1, at + 1);
+        if let Err(e) = self.execute("home.insertRows", json!({ "rows": range })) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.go_to_cell((at, self.grid.cursor.1), backend);
+        self.vim.last_change = Some(if below {
+            LastChange::InsertRowBelow
+        } else {
+            LastChange::InsertRowAbove
+        });
+    }
+
+    /// `u`/`Ctrl-r`: whatever undo/redo the engine's own command surface
+    /// provides — the same `edit.undo`/`edit.redo` Excel-mode's Ctrl+Z/
+    /// Ctrl+Y already run (`Action::Undo`/`Action::Redo`).
+    fn vim_undo_redo(&mut self, undo: bool) {
+        let command = if undo { "edit.undo" } else { "edit.redo" };
+        if let Err(e) = self.execute(command, json!({})) {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    /// `Ctrl-a`/`Ctrl-x`: add (or, when `negative`, subtract) `count` to
+    /// the cursor cell's own numeric value. A cell that isn't a plain
+    /// number is reported, not guessed at.
+    fn vim_bump(&mut self, negative: bool, count: usize) {
+        let a1 = self.cursor().a1();
+        let current = match self.execute("cell.get", json!({ "cell": a1 })) {
+            Ok(v) => v,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let Some(value) = current.get("value").and_then(Value::as_f64) else {
+            self.error = Some(format!("{a1} isn't a number"));
+            return;
+        };
+        let delta = count as f64;
+        let next = if negative { value - delta } else { value + delta };
+        if let Err(e) = self.set_cell(&a1, &vim_format_number(next)) {
+            self.error = Some(e.to_string());
+            return;
+        }
+        self.vim.last_change = Some(LastChange::Bump { negative, count });
+    }
+
+    /// `.`: replay `self.vim.last_change`, substituting `count_override`
+    /// for its own recorded count when one was typed before the `.`.
+    fn vim_repeat_change(&mut self, count_override: Option<usize>, backend: &mut dyn Backend) {
+        let Some(change) = self.vim.last_change.clone() else {
+            return;
+        };
+        match change {
+            LastChange::ClearCells { count } => {
+                self.vim_clear_cells(count_override.unwrap_or(count));
+            }
+            LastChange::DeleteLines {
+                axis,
+                count,
+                register,
+            } => {
+                self.vim_delete_lines(axis, count_override.unwrap_or(count), Some(register), backend);
+            }
+            LastChange::PasteAfter { register } => self.vim_paste(Some(register), true, backend),
+            LastChange::PasteBefore { register } => self.vim_paste(Some(register), false, backend),
+            LastChange::ChangeCell { text } => {
+                let a1 = self.cursor().a1();
+                if let Err(e) = self.set_cell(&a1, &text) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            LastChange::InsertRowBelow => self.vim_insert_row(true, backend),
+            LastChange::InsertRowAbove => self.vim_insert_row(false, backend),
+            LastChange::Bump { negative, count } => {
+                self.vim_bump(negative, count_override.unwrap_or(count));
+            }
+        }
+    }
+
+    /// `@`: replay register `reg`'s recorded keystrokes `count` times,
+    /// through `Self::handle` itself — not `VimState::feed` alone — so a
+    /// recorded cell edit (`c<text><Enter>`) replays through the normal
+    /// edit keypath instead of being silently dropped (`VimState::
+    /// record_key` is what captured those keystrokes in the first
+    /// place; see `crate::vim`'s module doc). `vim_macro_depth` caps
+    /// recursion for a macro that plays itself.
+    fn vim_play_macro(&mut self, reg: char, count: usize, backend: &mut dyn Backend) {
+        const MAX_MACRO_DEPTH: usize = 100;
+        if self.vim_macro_depth >= MAX_MACRO_DEPTH {
+            self.error = Some("Macro recursion limit reached".to_string());
+            return;
+        }
+        let Some(keys) = self.vim.macro_keys(reg) else {
+            self.error = Some(format!("Register \"{reg} has no recorded macro"));
+            return;
+        };
+        self.vim_macro_depth += 1;
+        for _ in 0..count {
+            for (key, modifiers) in &keys {
+                self.handle(
+                    UiEvent::KeyPressed {
+                        key: key.clone(),
+                        modifiers: *modifiers,
+                        repeat: false,
+                    },
+                    backend,
+                );
+            }
+        }
+        self.vim_macro_depth -= 1;
     }
 
     /// Excel-style keymap: classifies one `UiEvent` into an [`Action`], or
@@ -6953,7 +7367,9 @@ mod tests {
         assert_eq!(app.cursor().a1(), "A6");
         vim_keys(&mut app, &mut b, "2lk");
         assert_eq!(app.cursor().a1(), "C5");
-        vim_keys(&mut app, &mut b, "zxq");
+        // `z`/`v`/`n` are still unmapped (unlike `x`/`q`, now real
+        // commands — see `crate::vim`'s module doc).
+        vim_keys(&mut app, &mut b, "zvn");
         assert!(
             app.grid.editing.is_none(),
             "normal mode never types into a cell"
