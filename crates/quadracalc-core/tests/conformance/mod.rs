@@ -1896,5 +1896,12 @@ pub fn vim_macro_records_and_replays<D: ConformanceDriver>(d: &mut D) {
         !d.screen_has("Standard"),
         "replaying the macro should have cleared A7 before typing into it, same as it did the first time"
     );
-    assert!(d.screen_has("Hi"), "and typed the same text back in");
+    // A1's own "Hi" from the first run is still on screen, so a bare
+    // `screen_has("Hi")` here would pass even if `@a` replayed nothing
+    // at all — count both instances instead, A1's and A7's new one.
+    assert_eq!(
+        d.inventory().count("Hi"),
+        2,
+        "the macro's replay should have typed a second \"Hi\", not just left the first on screen"
+    );
 }

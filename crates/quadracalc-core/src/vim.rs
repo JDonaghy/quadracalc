@@ -289,7 +289,7 @@ pub(crate) enum Axis {
 /// straight to `range.setValues` on paste.
 ///
 /// Only the *unnamed* register (`vim::DEFAULT_REGISTER`) also gets
-/// mirrored onto the engine's own clipboard (`CalcApp::vim_capture`), so
+/// mirrored onto the engine's own clipboard (`CalcApp::vim_capture_lines`), so
 /// only it gets relative-reference adjustment on paste the way Excel-
 /// mode copy/paste does — a named register's paste writes this
 /// snapshot's formulas back verbatim, unadjusted. Documented scope, not
@@ -299,18 +299,23 @@ pub(crate) enum Axis {
 pub(crate) struct RegisterSnapshot {
     pub axis: Axis,
     pub rows: Vec<Vec<Value>>,
-}
-
-impl RegisterSnapshot {
-    /// How many rows ([`Axis::Rows`]) or columns ([`Axis::Cols`]) this
-    /// holds — how many blank lines a `p`/`P` needs to insert before
-    /// filling them.
-    pub(crate) fn line_count(&self) -> usize {
-        match self.axis {
-            Axis::Rows => self.rows.len(),
-            Axis::Cols => self.rows.first().map_or(0, Vec::len),
-        }
-    }
+    /// How many blank lines a `p`/`P` needs to insert along `axis`
+    /// before filling them — the *requested* capture's own structural
+    /// extent (`bottom - top + 1` rows, say), not `rows.len()`. The two
+    /// differ whenever `sheet.read` clipped a whole-row/whole-column
+    /// read down to the sheet's used range (gridcraft's own
+    /// `cmd/inspect.rs`): a `3dd` on rows the used range only partly
+    /// covers still deletes — and so must still restore — 3 rows, even
+    /// though `rows` itself only has the one line of real data.
+    pub line_count: usize,
+    /// 0-based (row, col) offset from the inserted block's own top-left
+    /// to where `rows`' own top-left actually belongs. Non-zero exactly
+    /// when `sheet.read`'s clip to the used range moved the capture's
+    /// start away from the request's own (row 1 or column A, for the
+    /// axis `rows` runs along; the request's own top/left otherwise) —
+    /// e.g. data starting at column B makes a row capture's `offset`
+    /// `(0, 1)`, so a verbatim paste writes into column B, not A.
+    pub offset: (usize, usize),
 }
 
 /// The unnamed register `"ayy`'s `a` overrides — vim's own name for it.
@@ -716,12 +721,10 @@ impl VimState {
             }
             Prefix::Register => {
                 self.prefix = Prefix::None;
-                return if c.is_ascii_alphabetic() {
+                if c.is_ascii_alphabetic() {
                     self.pending_register = Some(c.to_ascii_lowercase());
-                    VimCommand::Pending
-                } else {
-                    VimCommand::Pending
-                };
+                }
+                return VimCommand::Pending;
             }
             Prefix::Delete => {
                 self.prefix = Prefix::None;
@@ -1784,16 +1787,18 @@ mod tests {
     }
 
     #[test]
-    fn register_snapshot_line_count_follows_its_axis() {
-        let rows = RegisterSnapshot {
+    fn register_snapshot_line_count_can_exceed_its_captured_rows() {
+        // `3dd` whose used range only covers the first of the 3 deleted
+        // rows: `rows` has one line of real data, but `line_count` is
+        // still 3 so `p` restores all 3 rows, not just the one with
+        // data.
+        let clipped = RegisterSnapshot {
             axis: Axis::Rows,
-            rows: vec![vec![json!(1), json!(2)], vec![json!(3), json!(4)]],
+            rows: vec![vec![json!(1), json!(2)]],
+            line_count: 3,
+            offset: (0, 0),
         };
-        assert_eq!(rows.line_count(), 2);
-        let cols = RegisterSnapshot {
-            axis: Axis::Cols,
-            rows: vec![vec![json!(1), json!(2)], vec![json!(3), json!(4)]],
-        };
-        assert_eq!(cols.line_count(), 2);
+        assert_eq!(clipped.line_count, 3);
+        assert_eq!(clipped.rows.len(), 1);
     }
 }
