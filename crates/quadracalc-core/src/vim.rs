@@ -1503,6 +1503,14 @@ pub(crate) enum CmdLine {
     Redo,
     /// `:set keymap=excel` / `:set keymap=vim`.
     SetKeymap(Keymap),
+    /// `:map` / `:map n gg :home.goTo` / `:map n gg` — everything after
+    /// the verb, unparsed: `quadraui_editor::MappingTable::map_command`
+    /// does the mode/lhs/rhs grammar itself (`CalcApp::run_map_command`),
+    /// this only recognises the verb.
+    Map(String),
+    /// `:unmap n gg` — same split as [`Self::Map`], for
+    /// `MappingTable::unmap_command`.
+    Unmap(String),
     /// A command id (`:home.insertRows`), run as-is.
     Command(String),
     /// A recognised ex command used wrongly; the text is the error.
@@ -1544,6 +1552,8 @@ pub(crate) fn parse_cmdline(line: &str) -> CmdLine {
         ("red" | "redo", None) => CmdLine::Redo,
         ("set" | "se", Some(arg)) => parse_set(&arg),
         ("set" | "se", None) => CmdLine::Invalid("Usage: :set keymap=excel|vim".into()),
+        ("map", args) => CmdLine::Map(args.unwrap_or_default()),
+        ("unmap", args) => CmdLine::Unmap(args.unwrap_or_default()),
         (
             "wq" | "x" | "xit" | "q" | "quit" | "q!" | "quit!" | "u" | "undo" | "red" | "redo",
             Some(_),
@@ -1818,6 +1828,16 @@ mod tests {
         ));
         assert!(matches!(parse_cmdline("set number"), CmdLine::Invalid(_)));
         assert!(matches!(parse_cmdline("q now"), CmdLine::Invalid(_)));
+    }
+
+    #[test]
+    fn parse_cmdline_map_and_unmap() {
+        assert_eq!(parse_cmdline("map"), CmdLine::Map(String::new()));
+        assert_eq!(
+            parse_cmdline("map n gg :home.goTo"),
+            CmdLine::Map("n gg :home.goTo".into())
+        );
+        assert_eq!(parse_cmdline("unmap n gg"), CmdLine::Unmap("n gg".into()));
     }
 
     #[test]

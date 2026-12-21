@@ -53,6 +53,15 @@ fn main() -> std::process::ExitCode {
     app.set_keymap(quadracalc_core::CalcApp::load_keymap_setting(
         quadracalc_core::CalcApp::default_keymap_setting_path().as_deref(),
     ));
+    // User key mappings (`:map`/`:unmap`, issue #140): read once here,
+    // then opt into `:map`/`:unmap` persisting every change right back
+    // to the same path — see `CalcApp::set_user_mappings_path`'s own
+    // doc for why that's a separate call from the load above.
+    let user_mappings_path = quadracalc_core::CalcApp::default_user_mappings_path();
+    app.set_mappings(quadracalc_core::CalcApp::load_user_mappings(
+        user_mappings_path.as_deref(),
+    ));
+    app.set_user_mappings_path(user_mappings_path);
 
     if !args.mcp {
         return match quadraui::macos::run_with(app, run_config()) {

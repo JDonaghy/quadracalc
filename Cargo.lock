@@ -3050,6 +3050,7 @@ dependencies = [
  "gridcraft-engine",
  "quadraui",
  "quadraui-mcp",
+ "quadraui-text",
  "serde_json",
 ]
 

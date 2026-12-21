@@ -14,6 +14,10 @@ publish.workspace = true
 # optional feature of this crate): every backend quadracalc ships gets
 # the same three app commands for free.
 quadraui = { workspace = true, features = ["control"] }
+# `quadraui::app::quadraui_editor::MappingTable`'s own `Key`/`Modifiers`
+# currency — see the root `Cargo.toml`'s comment on this same dependency
+# for why it has to be named directly. Used by `crate::user_keymaps`.
+quadraui-text = { workspace = true }
 # The MCP server (stdio or a Unix socket) that exposes `quadraui`'s
 # control channel to an agent — see `quadracalc_core::agent`.
 quadraui-mcp = { workspace = true }
