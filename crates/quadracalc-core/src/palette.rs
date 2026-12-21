@@ -414,6 +414,17 @@ impl CommandPalette {
         palette
     }
 
+    /// [`Self::open`] with `query` already typed, caret at its end —
+    /// the vim keymap's `:` omnibar hands over whatever it couldn't run
+    /// itself this way.
+    pub fn open_with_query(session: &Session, query: &str) -> Self {
+        let mut palette = Self::open(session);
+        palette.query = query.to_string();
+        palette.cursor = palette.query.len();
+        palette.refilter();
+        palette
+    }
+
     /// The current query text (for tests and for the odd caller that
     /// wants to show it outside the rendered `Palette`).
     pub fn query(&self) -> &str {

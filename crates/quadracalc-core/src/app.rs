@@ -3951,15 +3951,15 @@ impl CalcApp {
             self.vim.record_key(key.clone(), *modifiers);
         }
         let command = command?;
-        self.apply_vim_command(command, backend);
+        let reaction = self.apply_vim_command(command, backend);
         self.refresh(backend);
-        Some(Reaction::Redraw)
+        Some(reaction)
     }
 
     /// Carry out one [`VimCommand`]. Failures (an unset mark, a cell
     /// with no precedents, a command line that isn't an address) land
     /// in the status bar's error slot.
-    fn apply_vim_command(&mut self, command: VimCommand, backend: &mut dyn Backend) {
+    fn apply_vim_command(&mut self, command: VimCommand, backend: &mut dyn Backend) -> Reaction {
         match command {
             VimCommand::Pending => {}
             VimCommand::Motion { motion, count } => self.vim_motion(motion, count, backend),
@@ -4003,36 +4003,7 @@ impl CalcApp {
                 }
             }
             VimCommand::GoToPrecedent => self.vim_go_to_precedent(backend),
-            VimCommand::Execute(line) => {
-                // `:` opened from a visual selection pre-fills `'<,'>`
-                // (`VimState::feed_char`'s own doc). It's stripped before
-                // parsing, since `parse_cmdline` has no ex-range grammar;
-                // the selection that opened it closes either way, as an
-                // ex command from visual mode does in vim.
-                let was_visual = self.vim.visual.is_some();
-                let rest = line.strip_prefix("'<,'>").unwrap_or(&line);
-                match vim::parse_cmdline(rest) {
-                    CmdLine::Empty => {}
-                    CmdLine::Row(row) => {
-                        let target = Location {
-                            sheet: self.active_sheet_name(),
-                            cell: (row, self.vim_cursor().1),
-                        };
-                        self.vim_jump(target, backend);
-                    }
-                    CmdLine::Goto { sheet, cell } => {
-                        let sheet = sheet.unwrap_or_else(|| self.active_sheet_name());
-                        self.vim_jump(Location { sheet, cell }, backend);
-                    }
-                    CmdLine::Unknown(text) => {
-                        self.error = Some(format!("Not a cell address: {text}"));
-                    }
-                }
-                if was_visual {
-                    self.vim.visual = None;
-                    self.close_visual_selection(backend);
-                }
-            }
+            VimCommand::Execute(line) => return self.vim_execute(&line, backend),
             VimCommand::ToggleVisual(new_visual) => self.vim_set_visual(new_visual, backend),
             VimCommand::SwapVisualCorners => {
                 if let Some(anchor) = self.grid.selection_anchor {
@@ -4075,6 +4046,76 @@ impl CalcApp {
                 self.vim_play_macro(register, count.unwrap_or(1), backend);
             }
         }
+        Reaction::Redraw
+    }
+
+    /// Run a `:` command line (`vim::parse_cmdline`). The ex commands
+    /// go through the same command ids the menus and palette run, so
+    /// `:w`, `:e` and `:q` behave exactly like Save, Open and Quit, and
+    /// text that is neither an address, an ex command nor a command id
+    /// opens the command palette filtered by it.
+    ///
+    /// `:` opened from a visual selection pre-fills `'<,'>`
+    /// (`VimState::feed_char`'s own doc). It's stripped before parsing,
+    /// since `parse_cmdline` has no ex-range grammar; the selection that
+    /// opened it closes once the line has run, as an ex command from
+    /// visual mode does in vim.
+    fn vim_execute(&mut self, line: &str, backend: &mut dyn Backend) -> Reaction {
+        let was_visual = self.vim.visual.is_some();
+        let rest = line.strip_prefix("'<,'>").unwrap_or(line);
+        let reaction = self.vim_execute_line(rest, backend);
+        if was_visual {
+            self.vim.visual = None;
+            self.close_visual_selection(backend);
+        }
+        reaction
+    }
+
+    /// [`Self::vim_execute`] once any `'<,'>` prefix is stripped.
+    fn vim_execute_line(&mut self, line: &str, backend: &mut dyn Backend) -> Reaction {
+        match vim::parse_cmdline(line) {
+            CmdLine::Empty => {}
+            CmdLine::Row(row) => {
+                let target = Location {
+                    sheet: self.active_sheet_name(),
+                    cell: (row, self.vim_cursor().1),
+                };
+                self.vim_jump(target, backend);
+            }
+            CmdLine::Goto { sheet, cell } => {
+                let sheet = sheet.unwrap_or_else(|| self.active_sheet_name());
+                self.vim_jump(Location { sheet, cell }, backend);
+            }
+            CmdLine::Write(None) => return self.run_command_id("file.save", backend),
+            CmdLine::Write(Some(path)) => {
+                if let Err(e) = self.save_as(&path) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            CmdLine::WriteQuit => {
+                if let Err(e) = self.save(backend) {
+                    self.error = Some(e.to_string());
+                    return Reaction::Redraw;
+                }
+                return self.run_command_id(menu::QUIT, backend);
+            }
+            CmdLine::Quit { force: false } => return self.run_command_id(menu::QUIT, backend),
+            CmdLine::Quit { force: true } => return Reaction::Exit,
+            CmdLine::Edit(None) => return self.run_command_id("file.open", backend),
+            CmdLine::Edit(Some(path)) => {
+                if let Err(e) = self.open_path(&path) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            CmdLine::Undo => self.vim_undo_redo(true),
+            CmdLine::Redo => self.vim_undo_redo(false),
+            // Runtime-only, like `keymap.toggle`: never persisted.
+            CmdLine::SetKeymap(keymap) => self.keymap = keymap,
+            CmdLine::Command(id) => return self.run_command_id(&id, backend),
+            CmdLine::Invalid(message) => self.error = Some(message),
+            CmdLine::Unknown(text) => return self.open_palette(Some(&text), backend),
+        }
+        Reaction::Redraw
     }
 
     /// `v`/`V`/`Ctrl-v`/`gV`: `VimState::feed` has already set
@@ -5064,6 +5105,32 @@ impl CalcApp {
         None
     }
 
+    /// Open the command palette, optionally with `query` already typed
+    /// (the vim `:` omnibar's hand-off).
+    fn open_palette(&mut self, query: Option<&str>, backend: &mut dyn Backend) -> Reaction {
+        // Classification (`spec.info(session)`'s own preconditions)
+        // reads the engine's selection, so it must already match
+        // the UI's before `CommandPalette::open` snapshots it — see
+        // `sync_selection`'s own doc.
+        if let Err(e) = self.sync_selection() {
+            self.error = Some(e.to_string());
+        }
+        // `AppMenu::handle_ui_event` routes no closed-menu key but
+        // an Alt mnemonic, and no open-menu key matches this chord
+        // either, so it falls through here `Ignored` even while a
+        // dropdown is open (no mnemonic/arrow/Enter/mouse shape
+        // matches it). Without this, the menu's own `open_item`
+        // would stay `Some` underneath — and, once the palette
+        // later closes, interactive again — while the palette is
+        // modally open on top of it.
+        self.app_menu.dismiss(backend);
+        self.palette = Some(match query {
+            Some(query) => CommandPalette::open_with_query(&self.session, query),
+            None => CommandPalette::open(&self.session),
+        });
+        Reaction::Redraw
+    }
+
     /// The one place an [`Action`] a keymap produced turns into engine
     /// commands and app-state updates — see `crate::action`'s own module
     /// doc for why the two are split.
@@ -5074,26 +5141,7 @@ impl CalcApp {
                 self.refresh(backend);
                 Reaction::Redraw
             }
-            Action::OpenPalette => {
-                // Classification (`spec.info(session)`'s own preconditions)
-                // reads the engine's selection, so it must already match
-                // the UI's before `CommandPalette::open` snapshots it — see
-                // `sync_selection`'s own doc.
-                if let Err(e) = self.sync_selection() {
-                    self.error = Some(e.to_string());
-                }
-                // `AppMenu::handle_ui_event` routes no closed-menu key but
-                // an Alt mnemonic, and no open-menu key matches this chord
-                // either, so it falls through here `Ignored` even while a
-                // dropdown is open (no mnemonic/arrow/Enter/mouse shape
-                // matches it). Without this, the menu's own `open_item`
-                // would stay `Some` underneath — and, once the palette
-                // later closes, interactive again — while the palette is
-                // modally open on top of it.
-                self.app_menu.dismiss(backend);
-                self.palette = Some(CommandPalette::open(&self.session));
-                Reaction::Redraw
-            }
+            Action::OpenPalette => self.open_palette(None, backend),
             Action::ToggleRibbon => self.run_command_id(menu::RIBBON_VISIBLE, backend),
             Action::ToggleSidebar => {
                 self.sidebar.toggle();
@@ -7851,7 +7899,8 @@ mod tests {
     }
 
     /// `:B7` + Enter goes to B7; the half-typed line shows in the status
-    /// bar; something that isn't an address is reported.
+    /// bar; something that is neither an address nor an ex command
+    /// opens the command palette with that text as its query.
     #[test]
     fn vim_command_line_goto() {
         let (mut app, mut b) = vim_app();
@@ -7869,9 +7918,11 @@ mod tests {
 
         vim_keys(&mut app, &mut b, ":nope");
         app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(app.cursor().a1(), "B3");
         assert_eq!(
-            app.view().error.as_deref(),
-            Some("Not a cell address: nope")
+            app.palette.as_ref().map(|p| p.query()),
+            Some("nope"),
+            "unrecognised text goes to the palette as its query"
         );
     }
 
@@ -8650,5 +8701,103 @@ mod tests {
         assert!(!app.view().selection_is_range, "the jump closed VISUAL");
         vim_keys(&mut app, &mut b, "j");
         assert_eq!(app.grid.selection_bounds(), (1, 0, 1, 0));
+    }
+
+    /// Type `:` + `line` + Enter, returning Enter's own reaction.
+    fn vim_ex(app: &mut CalcApp, b: &mut TuiBackend, line: &str) -> Reaction {
+        vim_keys(app, b, &format!(":{line}"));
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            b,
+        )
+    }
+
+    /// `:q!` exits even with unsaved changes; `:q` goes through the
+    /// same unsaved-changes prompt as the Quit menu item.
+    #[test]
+    fn vim_ex_quit_and_force_quit() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "x"); // make the book dirty
+        assert!(app.is_dirty());
+        let reaction = vim_ex(&mut app, &mut b, "q");
+        assert!(!matches!(reaction, Reaction::Exit), "got {reaction:?}");
+        assert!(app.quit_dialog.is_some(), ":q should prompt to save");
+        app.quit_dialog = None;
+        let reaction = vim_ex(&mut app, &mut b, "q!");
+        assert!(matches!(reaction, Reaction::Exit), "got {reaction:?}");
+    }
+
+    /// `:w path` saves to `path` (`file.saveAs`) and `:e path` reopens
+    /// it (`file.open`).
+    #[test]
+    fn vim_ex_write_and_edit_round_trip_a_file() {
+        let dir = std::env::temp_dir().join(format!("quadracalc-vim-ex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("book.xlsx");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let (mut app, mut b) = vim_app();
+        app.set_recent_store_path(None);
+        vim_keys(&mut app, &mut b, "x"); // clear A1
+        vim_ex(&mut app, &mut b, &format!("w {path_str}"));
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(path.exists(), ":w path should have written the file");
+        assert!(!app.is_dirty());
+
+        let (mut other, mut b2) = vim_app();
+        other.set_recent_store_path(None);
+        assert_eq!(other.cell_input("A1"), "Item");
+        vim_ex(&mut other, &mut b2, &format!("e {path_str}"));
+        assert!(other.error.is_none(), "{:?}", other.error);
+        assert_eq!(
+            other.cell_input("A1"),
+            "",
+            ":e path should open the saved book, whose A1 was cleared"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `:set keymap=excel` switches the session's keymap (and `:` is
+    /// then the Excel keymap's own key again); `:undo`/`:redo` run
+    /// `edit.undo`/`edit.redo`; a bad `:set` reports an error.
+    #[test]
+    fn vim_ex_set_keymap_undo_and_redo() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "x");
+        assert_eq!(app.cell_input("A1"), "");
+        vim_ex(&mut app, &mut b, "undo");
+        assert_eq!(app.cell_input("A1"), "Item");
+        vim_ex(&mut app, &mut b, "redo");
+        assert_eq!(app.cell_input("A1"), "");
+
+        vim_ex(&mut app, &mut b, "set keymap=emacs");
+        assert!(app.error.as_deref().unwrap_or("").contains("emacs"));
+        assert_eq!(app.keymap, Keymap::Vim);
+        vim_ex(&mut app, &mut b, "set keymap=excel");
+        assert_eq!(app.keymap, Keymap::Excel);
+    }
+
+    /// A bare command id runs through `run_command_id` (here
+    /// `home.insertRows`, pushing A1's "Item" down a row), and any other
+    /// text opens the command palette pre-filtered by it.
+    #[test]
+    fn vim_ex_command_id_and_omnibar() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "home.insertRows");
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.cell_input("A1"), "");
+        assert_eq!(app.cell_input("A2"), "Item");
+
+        vim_ex(&mut app, &mut b, "insert row");
+        let palette = app.palette.as_ref().expect(":insert row opens the palette");
+        assert_eq!(palette.query(), "insert row");
+        assert!(
+            palette.filtered().iter().any(|e| e.id == "home.insertRows"),
+            "the omnibar's query should match the Insert Row command"
+        );
     }
 }

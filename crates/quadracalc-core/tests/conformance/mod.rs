@@ -1968,3 +1968,44 @@ pub fn vim_visual_modes_select_and_operate_on_the_grid<D: ConformanceDriver + Dr
         "P should put the visually deleted cell back from the register"
     );
 }
+
+/// The vim `:` command line runs ex commands and command ids, and hands
+/// anything else to the command palette as an omnibar query: `x` then
+/// `:undo` brings A1's "Item" back, `:insert sheet rows` opens the palette
+/// filtered to Insert Sheet Rows, and `:set keymap=excel` swaps the
+/// NORMAL badge for READY. Needs `CalcApp::with_sample()` with
+/// `CalcApp::set_keymap(Keymap::Vim)` as its fixture.
+pub fn vim_command_line_runs_ex_commands_and_omnibar<D: ConformanceDriver>(d: &mut D) {
+    assert!(d.screen_has("Item"));
+    d.type_text("x");
+    assert!(!d.screen_has("Item"), "x should have cleared A1");
+    d.type_text(":undo");
+    d.press_named(NamedKey::Enter);
+    assert!(d.screen_has("Item"), ":undo should run edit.undo");
+
+    assert!(!d.screen_has("Insert Sheet Rows"));
+    // The whole label, lowercased: the palette highlights matched
+    // characters in their own runs, so only a query matching the label
+    // end to end leaves it as one run `screen_has` can find on every
+    // backend, and the lowercase query text itself never matches it.
+    d.type_text(":insert sheet rows");
+    d.press_named(NamedKey::Enter);
+    assert!(
+        d.screen_has("Insert Sheet Rows"),
+        "text that isn't an ex command should open the palette filtered by it"
+    );
+    d.press_named(NamedKey::Escape);
+    assert!(
+        !d.screen_has("Insert Sheet Rows"),
+        "Escape closes the palette"
+    );
+
+    assert!(d.screen_has("NORMAL"));
+    d.type_text(":set keymap=excel");
+    d.press_named(NamedKey::Enter);
+    assert!(
+        d.screen_has("READY"),
+        ":set keymap=excel should switch to the Excel keymap"
+    );
+    assert!(!d.screen_has("NORMAL"));
+}
