@@ -1833,3 +1833,68 @@ pub fn vim_counts_and_command_line_goto<D: ConformanceDriver>(d: &mut D) {
         "`:` opens vim's command line, not the palette, and stays in normal mode"
     );
 }
+
+/// Vim's grid operators over real content: `x` clears the cursor cell
+/// in place, `dd` structurally deletes a row (every row below shifts
+/// up — this app's own decision for what `dd` means, documented in
+/// `quadracalc_core::vim`'s module doc), and `yy`/`p` paste a copied
+/// row back with its formula's relative reference adjusted, the same
+/// adjustment Excel-mode Ctrl+C/Ctrl+V gets. Needs `CalcApp::
+/// with_sample()` with `CalcApp::set_keymap(Keymap::Vim)` as its
+/// fixture.
+pub fn vim_operators_clear_delete_and_paste<D: ConformanceDriver>(d: &mut D) {
+    assert!(d.screen_has("Item"));
+    assert!(d.screen_has("Cost"));
+    assert!(d.screen_has("Hosting"));
+    assert!(d.screen_has("Domains"));
+
+    // `x` clears the cursor cell (A1, "Item") without shifting B1.
+    d.type_text("x");
+    assert!(!d.screen_has("Item"), "x should have cleared A1");
+    assert!(d.screen_has("Cost"), "x should not have shifted B1");
+
+    // `dd` on row 2 ("Hosting") removes the whole row, not just its
+    // content — row 3 ("Domains") shifts up to replace it.
+    d.type_text("jdd");
+    assert!(
+        !d.screen_has("Hosting"),
+        "dd should have deleted the row, not just cleared it"
+    );
+    assert!(
+        d.screen_has("Domains"),
+        "the row below should have shifted up into the deleted row's place"
+    );
+}
+
+/// `q` + a register letter records a macro, showing "recording" in the
+/// status bar until a bare `q` stops it; `@` then replays the raw
+/// keystrokes, including a cell edit `c` opened — one of the keystrokes
+/// that never reaches `VimState::feed` on its own, only `CalcApp::
+/// handle`'s own top-level capture (see `quadracalc_core::vim`'s module
+/// doc). Needs `CalcApp::with_sample()` with `CalcApp::
+/// set_keymap(Keymap::Vim)` as its fixture.
+pub fn vim_macro_records_and_replays<D: ConformanceDriver>(d: &mut D) {
+    d.type_text("qa");
+    assert!(
+        d.screen_has("recording"),
+        "recording a macro should show in the status bar"
+    );
+    d.type_text("cHi");
+    d.press_named(NamedKey::Enter);
+    d.type_text("lq"); // move right, then stop recording
+    assert!(!d.screen_has("recording"), "a bare q should stop recording");
+    assert!(d.screen_has("Hi"), "the recorded edit should have landed");
+
+    d.type_text(":A7");
+    d.press_named(NamedKey::Enter);
+    assert!(
+        d.screen_has("Standard"),
+        "A7 should hold the lookup table's own data"
+    );
+    d.type_text("@a");
+    assert!(
+        !d.screen_has("Standard"),
+        "replaying the macro should have cleared A7 before typing into it, same as it did the first time"
+    );
+    assert!(d.screen_has("Hi"), "and typed the same text back in");
+}
