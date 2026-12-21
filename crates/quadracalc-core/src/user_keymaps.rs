@@ -24,10 +24,163 @@
 //! `run_unmap_command` call `save_user_mappings` on every successful
 //! change, gated on `CalcApp::user_mappings_path` the same way
 //! `record_recent` is gated on `CalcApp::recent_store`.
+//!
+//! [`KeymapsBuffer`] is `:Keymaps` (command id [`KEYMAPS_EDIT`]): the
+//! whole table as an editable text buffer in a quadraui
+//! [`EditorWidget`], one mapping per line. Saving hands the buffer's
+//! text back to [`MappingTable::load_from_text`], which parses every
+//! line before replacing anything, so a typo keeps the old table and
+//! reports the bad line instead.
 
 use std::path::{Path, PathBuf};
 
+use quadraui::app::{EditorInput, EditorWidget};
+use quadraui::{Key, Modifiers, NamedKey};
+
 pub(crate) use quadraui::app::quadraui_editor::{MapMode, MappingTable, Resolution, Rhs};
+
+/// The command id that opens the `:Keymaps` buffer — quadraui's own
+/// shared name for it, so a mapping like `a <A-k> :keymaps.edit` means
+/// the same thing in every quadraui app.
+pub const KEYMAPS_EDIT: &str = quadraui::app::quadraui_editor::keymap::mapping::KEYMAPS_EDIT_COMMAND;
+
+/// What one key press in the [`KeymapsBuffer`] asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BufferOutcome {
+    /// The buffer handled the key itself (an edit, a motion, a mode
+    /// change) — just redraw.
+    Continue,
+    /// Parse [`KeymapsBuffer::text`] into the live table and persist it
+    /// (`:w`, Ctrl+S); with `close`, also close the buffer once the save
+    /// succeeds (`:wq`, `:x`).
+    Save { close: bool },
+    /// Close the buffer without saving (`:q` with nothing unsaved,
+    /// `:q!`, or Escape under the Excel keymap).
+    Close,
+    /// Something to tell the user (an unknown `:` command, `:q` over
+    /// unsaved changes); the buffer stays open.
+    Message(String),
+}
+
+/// The open `:Keymaps` buffer: the mapping table's own text format in an
+/// [`EditorWidget`], driven by vim keys under the vim keymap (`:w`,
+/// `:wq`, `:q`, `:q!`) and by VS Code-style keys under Excel (Escape
+/// closes). Ctrl+S (Cmd+S) saves under either.
+pub(crate) struct KeymapsBuffer {
+    editor: EditorWidget,
+    vim: bool,
+    /// The text as of the last open or successful save — what `:q`
+    /// compares against to decide whether there's anything unsaved.
+    saved_text: String,
+}
+
+impl KeymapsBuffer {
+    /// Opens `table`'s current text, with vim keys when `vim`.
+    pub(crate) fn open(table: &MappingTable, vim: bool) -> Self {
+        let text = table.to_text();
+        let editor = if vim {
+            EditorWidget::vim(KEYMAPS_EDIT, &text)
+        } else {
+            EditorWidget::vscode(KEYMAPS_EDIT, &text)
+        };
+        Self {
+            editor,
+            vim,
+            saved_text: text,
+        }
+    }
+
+    /// The buffer's current text.
+    pub(crate) fn text(&self) -> String {
+        self.editor.text()
+    }
+
+    /// Whether this buffer uses vim keys (`:w`/`:q`) rather than VS
+    /// Code-style ones (Escape closes).
+    pub(crate) fn is_vim(&self) -> bool {
+        self.vim
+    }
+
+    /// Records the current text as saved, after the app has loaded it
+    /// into the live table.
+    pub(crate) fn mark_saved(&mut self) {
+        self.saved_text = self.text();
+    }
+
+    /// Tells the editor how many rows/columns it has, so scrolling
+    /// tracks the cursor.
+    pub(crate) fn set_viewport_size(&mut self, rows: usize, cols: usize) {
+        self.editor.set_viewport_size(rows, cols);
+    }
+
+    /// The editor primitive to paint at `rect` (pixel-space on GTK,
+    /// cell-space on the TUI — `cell_width`/`line_height` convert).
+    pub(crate) fn descriptor(
+        &self,
+        rect: quadraui::Rect,
+        cell_width: f32,
+        line_height: f32,
+    ) -> quadraui::Editor {
+        self.editor.descriptor_at(rect, cell_width, line_height)
+    }
+
+    /// The `:`/`/` prompt the editor has open, with what's typed so far,
+    /// for the buffer's own title line to show.
+    pub(crate) fn prompt_line(&self) -> Option<String> {
+        let kind = self.editor.prompt_kind()?;
+        Some(format!(
+            "{}{}",
+            kind.glyph(),
+            self.editor.prompt_input().unwrap_or_default()
+        ))
+    }
+
+    /// The editor's own last status message (an ex error, say).
+    pub(crate) fn message(&self) -> Option<&str> {
+        self.editor.message()
+    }
+
+    /// The editor's own mode label (`NORMAL`, `INSERT`, …).
+    pub(crate) fn mode_label(&self) -> String {
+        self.editor.mode_label()
+    }
+
+    /// Feeds one key press to the buffer.
+    pub(crate) fn handle_key(&mut self, key: &Key, modifiers: &Modifiers) -> BufferOutcome {
+        let save_chord = (modifiers.ctrl || modifiers.cmd)
+            && !modifiers.shift
+            && matches!(key, Key::Char('s') | Key::Char('S'));
+        if save_chord {
+            return BufferOutcome::Save { close: false };
+        }
+        if !self.vim && matches!(key, Key::Named(NamedKey::Escape)) {
+            return BufferOutcome::Close;
+        }
+        let effects = self
+            .editor
+            .update(EditorInput::key(key.clone(), *modifiers));
+        for effect in effects {
+            if let quadraui_text::Effect::HostCommand(name, _) = effect {
+                return self.host_command(&name);
+            }
+        }
+        BufferOutcome::Continue
+    }
+
+    /// A `:` command the editor itself left for the host.
+    fn host_command(&self, name: &str) -> BufferOutcome {
+        match name {
+            "w" | "write" => BufferOutcome::Save { close: false },
+            "wq" | "x" | "xit" | "wq!" | "x!" => BufferOutcome::Save { close: true },
+            "q!" | "quit!" => BufferOutcome::Close,
+            "q" | "quit" if self.text() == self.saved_text => BufferOutcome::Close,
+            "q" | "quit" => BufferOutcome::Message(
+                "E37: No write since last change (add ! to override)".to_string(),
+            ),
+            other => BufferOutcome::Message(format!("E492: Not an editor command: {other}")),
+        }
+    }
+}
 
 /// The real user-mappings store path — under this app's own config
 /// directory, resolved the same way

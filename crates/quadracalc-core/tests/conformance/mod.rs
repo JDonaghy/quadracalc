@@ -2046,3 +2046,59 @@ pub fn user_mapping_runs_a_command_and_unmap_clears_it<D: ConformanceDriver>(d: 
         "the unmapped F4 should no longer run keymap.toggle"
     );
 }
+
+/// Key mappings stay editable under either keymap. Under Excel, the
+/// palette's "Edit Key Mappings" row opens the `:Keymaps` buffer with
+/// VS Code-style keys: a typed mapping saves with Ctrl+S and fires once
+/// Escape closes the buffer. Under vim, `:Keymaps` opens the same table
+/// with vim keys, where `dd` then `:w` removes the mapping and `:q`
+/// closes. Back under Excel, the palette also runs a `map …` line
+/// directly. Needs a blank `CalcApp::new()` (Excel) as its fixture.
+pub fn key_mappings_are_editable_under_either_keymap<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    assert!(d.screen_has("READY"));
+    d.dispatch(ctrl_shift_p());
+    d.type_text("Edit Key Mappings");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("Ctrl+S saves"),
+        "the palette row should open the key mappings buffer"
+    );
+    d.type_text("n <F4> :keymap.toggle");
+    ConformanceDriver::ctrl_char(d, 's');
+    ConformanceDriver::press_named(d, NamedKey::Escape);
+    assert!(!d.screen_has("Ctrl+S saves"), "Escape closes the buffer");
+    ConformanceDriver::press_named(d, NamedKey::F(4));
+    assert!(
+        d.screen_has("NORMAL"),
+        "the saved F4 mapping should have run keymap.toggle"
+    );
+
+    d.type_text(":Keymaps");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(d.screen_has(":w saves"));
+    assert!(d.screen_has("<F4>"), "the buffer shows the saved mapping");
+    d.type_text("dd:w");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    d.type_text(":q");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(!d.screen_has(":w saves"), ":q closes the saved buffer");
+    ConformanceDriver::press_named(d, NamedKey::F(4));
+    assert!(
+        d.screen_has("NORMAL"),
+        "the deleted F4 mapping should no longer run keymap.toggle"
+    );
+
+    d.type_text(":set keymap=excel");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(d.screen_has("READY"));
+    d.dispatch(ctrl_shift_p());
+    d.type_text("map n <F5> :keymap.toggle");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    ConformanceDriver::press_named(d, NamedKey::F(5));
+    assert!(
+        d.screen_has("NORMAL"),
+        "a map line typed into the palette should define the mapping"
+    );
+}

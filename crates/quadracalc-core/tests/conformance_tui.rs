@@ -632,3 +632,9 @@ fn tui_user_mapping_runs_a_command_and_unmap_clears_it() {
     let mut driver = TuiDriver::new(app, 80, 20);
     scenarios::user_mapping_runs_a_command_and_unmap_clears_it(&mut driver);
 }
+
+#[test]
+fn tui_key_mappings_are_editable_under_either_keymap() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::key_mappings_are_editable_under_either_keymap(&mut driver);
+}
