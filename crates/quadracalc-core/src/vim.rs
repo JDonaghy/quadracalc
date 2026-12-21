@@ -23,11 +23,48 @@
 //! keeps working unchanged. On GTK and Windows, where `Ctrl` is the GUI
 //! modifier, the vim chords take priority while the vim keymap is
 //! active and no edit is open: `Ctrl-d` (Excel's Fill Down), `Ctrl-f`
-//! (Find), `Ctrl-o` (Open), plus `Ctrl-u`/`Ctrl-b`/`Ctrl-i`, which this
-//! app doesn't otherwise bind. Each displaced action stays reachable
-//! from the menus, the ribbon and the command palette. Every other
-//! `Ctrl` chord (`Ctrl-s`, `Ctrl-z`, `Ctrl-c`, …) falls through to the
-//! Excel handling unchanged.
+//! (Find), `Ctrl-o` (Open), `Ctrl-r` (Fill Right), `Ctrl-a` (Select
+//! All), `Ctrl-x` (Cut), plus `Ctrl-u`/`Ctrl-b`/`Ctrl-i`, which this app
+//! doesn't otherwise bind. Each displaced action stays reachable from
+//! the menus, the ribbon and the command palette. Every other `Ctrl`
+//! chord (`Ctrl-s`, `Ctrl-z`, `Ctrl-c`, …) falls through to the Excel
+//! handling unchanged.
+//!
+//! ## Operators, registers, dot-repeat and macros
+//!
+//! `dd` means a structural **delete-with-shift**, not a clear: it
+//! removes the whole row and every row below it moves up one, the same
+//! as `home.deleteRows`'s own Excel/menu behaviour. `x` and `c` are the
+//! other way round — they **clear** the cursor cell's content in place,
+//! touching no other row or column — because vim's own `x`/`c` never
+//! resize or renumber anything either; only a linewise `d`/`y` ever
+//! does. `dc` is this app's own, non-standard column-wise twin of `dd`
+//! (a grid has a second axis text never did; see `DeleteLines`'s own
+//! doc) — there is no `yc`, only `yy`, since nothing in the issue this
+//! shipped against asked for a column yank and `p`/`P` work the same
+//! regardless of which axis filled the register.
+//!
+//! Registers (`"ayy`, `"ap`, …) hold a [`RegisterSnapshot`] — lines of
+//! `sheet.read`'s own `formulas: true` rows, ready for `range.
+//! setValues`. Only the *unnamed* register (`DEFAULT_REGISTER`, what a
+//! plain `yy`/`dd`/`p` without a `"` prefix uses) also mirrors onto the
+//! engine's own clipboard, so only it gets relative-reference
+//! adjustment on paste the way Excel-mode Ctrl+C/Ctrl+V does
+//! (`CalcApp::vim_capture_lines`'s own doc) — a named register's paste
+//! writes its formulas back unadjusted, a documented limitation rather
+//! than an oversight (adjusting them would need this app's own formula
+//! parser, which doesn't exist yet).
+//!
+//! Dot-repeat replays a *resolved* [`LastChange`], not raw keystrokes:
+//! every change-making command updates it once it has actually run, and
+//! `.` re-runs the same operation, substituting a freshly typed count
+//! for its own when one was given. Macros (`q`/`@`) replay raw
+//! keystrokes instead, through `CalcApp::handle` itself rather than
+//! `VimState::feed` alone, so a recorded `c<text><Enter>` replays
+//! through the normal cell-edit keypath exactly as it was typed, not
+//! just the `c` that opened it; `CalcApp` is also what appends each
+//! keystroke to the recording, since the edit ones never reach
+//! [`VimState::feed`] at all.
 
 use std::collections::HashMap;
 
@@ -166,10 +203,121 @@ pub(crate) enum VimCommand {
     GoToPrecedent,
     /// `:` + text + Enter.
     Execute(String),
+    /// `x`: clear `count` cells rightward from the cursor — the same
+    /// "delete `count` characters under and after the cursor" vim's own
+    /// `x` does, just over cells instead of characters.
+    ClearCells { count: Option<usize> },
+    /// `dd`/`dc`: delete `count` lines along `axis`, shifting whatever
+    /// comes after them back to close the gap — this app's own
+    /// decision for what `dd` means (see the module doc): a structural
+    /// removal, not a clear. `dc` is this dialect's column-wise twin,
+    /// not a standard vim binding.
+    DeleteLines {
+        axis: Axis,
+        count: Option<usize>,
+        register: Option<char>,
+    },
+    /// `yy`: yank `count` rows into a register, left untouched.
+    YankRows { count: Option<usize>, register: Option<char> },
+    /// `p`: put the last yank/delete after the cursor — below it for a
+    /// row register, right of it for a column one.
+    PasteAfter { register: Option<char> },
+    /// `P`: put it before the cursor instead.
+    PasteBefore { register: Option<char> },
+    /// `c`: clear the cursor cell and open it for editing. This grid has
+    /// no word/line granularity below "one cell" for `c` to target, so
+    /// unlike text vim's `cw`/`cc`/… there is only this one form.
+    ChangeCell,
+    /// `o`: insert one blank row below the cursor row.
+    InsertRowBelow,
+    /// `O`: insert one blank row above the cursor row.
+    InsertRowAbove,
+    /// `u`.
+    Undo,
+    /// `Ctrl-r`.
+    Redo,
+    /// `Ctrl-a`: add `count` (default 1) to the cursor cell's numeric
+    /// value.
+    Increment { count: Option<usize> },
+    /// `Ctrl-x`: subtract it instead.
+    Decrement { count: Option<usize> },
+    /// `.`: repeat the last change, substituting `count` for its own
+    /// when one was typed before the `.`.
+    RepeatChange { count: Option<usize> },
+    /// `q` + a register letter starts recording into it; a bare `q`
+    /// while already recording stops.
+    StartMacro(char),
+    StopMacro,
+    /// `@` + a register letter plays it back `count` times (default 1);
+    /// `@@` repeats whichever register last played.
+    PlayMacro { register: char, count: Option<usize> },
     /// The key was vim's, but only changed pending state (a count digit,
     /// a `g` prefix, command-line typing) or was deliberately swallowed
     /// (an unmapped letter must not start a cell edit in normal mode).
     Pending,
+}
+
+/// Which direction a line-wise operator or register payload runs: `dd`
+/// is [`Axis::Rows`], `dc` (this app's own column-delete convention,
+/// see the module doc) is [`Axis::Cols`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Rows,
+    Cols,
+}
+
+/// What a register holds after a yank/delete: which lines it came from
+/// and `sheet.read`'s own `formulas: true` rows for them, ready to hand
+/// straight to `range.setValues` on paste.
+///
+/// Only the *unnamed* register (`vim::DEFAULT_REGISTER`) also gets
+/// mirrored onto the engine's own clipboard (`CalcApp::vim_capture`), so
+/// only it gets relative-reference adjustment on paste the way Excel-
+/// mode copy/paste does — a named register's paste writes this
+/// snapshot's formulas back verbatim, unadjusted. Documented scope, not
+/// an oversight: adjusting a named register's formulas would need our
+/// own formula parser, which this app doesn't have.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RegisterSnapshot {
+    pub axis: Axis,
+    pub rows: Vec<Vec<Value>>,
+}
+
+impl RegisterSnapshot {
+    /// How many rows ([`Axis::Rows`]) or columns ([`Axis::Cols`]) this
+    /// holds — how many blank lines a `p`/`P` needs to insert before
+    /// filling them.
+    pub(crate) fn line_count(&self) -> usize {
+        match self.axis {
+            Axis::Rows => self.rows.len(),
+            Axis::Cols => self.rows.first().map_or(0, Vec::len),
+        }
+    }
+}
+
+/// The unnamed register `"ayy`'s `a` overrides — vim's own name for it.
+pub(crate) const DEFAULT_REGISTER: char = '"';
+
+/// A repeatable change, replayed by `.`. Yanks don't count (vim's own
+/// rule: `.` only ever repeats a change, never a yank).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum LastChange {
+    ClearCells { count: usize },
+    DeleteLines {
+        axis: Axis,
+        count: usize,
+        register: char,
+    },
+    PasteAfter { register: char },
+    PasteBefore { register: char },
+    /// `c`'s typed replacement text, captured once the edit it opened
+    /// commits.
+    ChangeCell { text: String },
+    InsertRowBelow,
+    InsertRowAbove,
+    /// `Ctrl-a`/`Ctrl-x`: `negative` is `Ctrl-x`'s own sign, kept
+    /// separate from `count` so `3.` after a `Ctrl-x` still subtracts.
+    Bump { negative: bool, count: usize },
 }
 
 /// The first half of a two-key command, waiting for its second key.
@@ -183,6 +331,18 @@ enum Prefix {
     Find {
         forward: bool,
     },
+    /// After `"`, waiting for the register letter.
+    Register,
+    /// After `d`, waiting for `d` (row) or `c` (column, see the module
+    /// doc).
+    Delete,
+    /// After `y`, waiting for `y`.
+    Yank,
+    /// After `q` while nothing is recording yet, waiting for the
+    /// register letter to start into.
+    MacroRecord,
+    /// After `@`, waiting for a register letter or another `@`.
+    MacroPlay,
 }
 
 /// A sheet and a cell on it — what marks and the jumplist store.
@@ -249,17 +409,40 @@ pub(crate) struct VimState {
     cmdline: Option<String>,
     marks: HashMap<char, Location>,
     pub(crate) jumps: JumpList,
+    /// `"` + letter, waiting to be consumed by the `d`/`y`/`p`/`P` it
+    /// names a register for. Dropped by [`Self::reset`] when the next
+    /// key isn't one of those.
+    pending_register: Option<char>,
+    registers: HashMap<char, RegisterSnapshot>,
+    /// `Some(reg)` while `q reg … q` is recording.
+    recording: Option<char>,
+    recording_buffer: Vec<(Key, Modifiers)>,
+    macros: HashMap<char, Vec<(Key, Modifiers)>>,
+    /// Whichever register `@`/`@@` last played, so a bare `@@` has
+    /// something to repeat.
+    last_macro: Option<char>,
+    /// What `.` replays.
+    pub(crate) last_change: Option<LastChange>,
 }
 
 impl VimState {
     /// What the status bar shows of the half-typed command: the
-    /// command line (`:B7`), or a count and/or pending prefix (`5`,
-    /// `g`, `3m`). Empty when nothing is pending.
+    /// command line (`:B7`), a `recording` note, and/or a register/
+    /// count/pending-prefix combination (`5`, `g`, `3m`, `"ad`). Empty
+    /// when nothing is pending.
     pub(crate) fn pending_display(&self) -> String {
         if let Some(line) = &self.cmdline {
             return format!(":{line}");
         }
-        let mut out = self.count.map(|n| n.to_string()).unwrap_or_default();
+        let mut out = String::new();
+        if self.recording.is_some() {
+            out.push_str("recording ");
+        }
+        if let Some(reg) = self.pending_register {
+            out.push('"');
+            out.push(reg);
+        }
+        out.push_str(&self.count.map(|n| n.to_string()).unwrap_or_default());
         match self.prefix {
             Prefix::None => {}
             Prefix::G => out.push('g'),
@@ -267,6 +450,11 @@ impl VimState {
             Prefix::GoMark => out.push('\''),
             Prefix::Find { forward: true } => out.push('f'),
             Prefix::Find { forward: false } => out.push('F'),
+            Prefix::Register => out.push('"'),
+            Prefix::Delete => out.push('d'),
+            Prefix::Yank => out.push('y'),
+            Prefix::MacroRecord => out.push('q'),
+            Prefix::MacroPlay => out.push('@'),
         }
         out
     }
@@ -281,15 +469,60 @@ impl VimState {
         self.marks.get(&name)
     }
 
+    /// Store `snapshot` under register `name`, overwriting whatever was
+    /// there — `name` is [`DEFAULT_REGISTER`] for a plain (unregistered)
+    /// yank/delete.
+    pub(crate) fn set_register(&mut self, name: char, snapshot: RegisterSnapshot) {
+        self.registers.insert(name, snapshot);
+    }
+
+    /// Register `name`'s content, if any.
+    pub(crate) fn register(&self, name: char) -> Option<&RegisterSnapshot> {
+        self.registers.get(&name)
+    }
+
+    /// Whether `q … q` is currently recording.
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    /// Append one keystroke to the in-progress recording. A no-op when
+    /// nothing is recording, so callers can call this unconditionally on
+    /// every keystroke `CalcApp::handle` sees — including the ones a
+    /// cell edit swallows before they ever reach [`Self::feed`].
+    pub(crate) fn record_key(&mut self, key: Key, modifiers: Modifiers) {
+        if self.recording.is_some() {
+            self.recording_buffer.push((key, modifiers));
+        }
+    }
+
+    /// Register `reg`'s recorded macro, if any.
+    pub(crate) fn macro_keys(&self, reg: char) -> Option<Vec<(Key, Modifiers)>> {
+        self.macros.get(&reg).cloned()
+    }
+
     fn reset(&mut self) {
         self.count = None;
         self.prefix = Prefix::None;
+        self.pending_register = None;
     }
 
+    /// Consumes the pending count, resetting the prefix and dropping
+    /// any register `"` armed for a *different* command — a motion or
+    /// any other non-register-consuming command drops a stray register
+    /// prefix exactly as vim does. A command that does take a register
+    /// must call [`Self::take_register`] first.
     fn take_count(&mut self) -> Option<usize> {
         let count = self.count.take();
         self.prefix = Prefix::None;
+        self.pending_register = None;
         count
+    }
+
+    /// Consume whichever register `"` armed for this command. Must run
+    /// before [`Self::take_count`], which drops it otherwise.
+    fn take_register(&mut self) -> Option<char> {
+        self.pending_register.take()
     }
 
     fn motion(&mut self, motion: Motion) -> Option<VimCommand> {
@@ -359,6 +592,18 @@ impl VimState {
             Key::Char('i' | 'I') => {
                 let n = self.take_count().unwrap_or(1);
                 return Some(VimCommand::JumpNewer(n));
+            }
+            Key::Char('r' | 'R') => {
+                self.reset();
+                return Some(VimCommand::Redo);
+            }
+            Key::Char('a' | 'A') => {
+                let n = self.take_count();
+                return Some(VimCommand::Increment { count: n });
+            }
+            Key::Char('x' | 'X') => {
+                let n = self.take_count();
+                return Some(VimCommand::Decrement { count: n });
             }
             Key::Named(NamedKey::Up) => Motion::EdgeUp,
             Key::Named(NamedKey::Down) => Motion::EdgeDown,
@@ -440,6 +685,75 @@ impl VimState {
                     count,
                 };
             }
+            Prefix::Register => {
+                self.prefix = Prefix::None;
+                return if c.is_ascii_alphabetic() {
+                    self.pending_register = Some(c.to_ascii_lowercase());
+                    VimCommand::Pending
+                } else {
+                    VimCommand::Pending
+                };
+            }
+            Prefix::Delete => {
+                self.prefix = Prefix::None;
+                let register = self.take_register();
+                let count = self.take_count();
+                return match c {
+                    'd' => VimCommand::DeleteLines {
+                        axis: Axis::Rows,
+                        count,
+                        register,
+                    },
+                    'c' => VimCommand::DeleteLines {
+                        axis: Axis::Cols,
+                        count,
+                        register,
+                    },
+                    _ => VimCommand::Pending,
+                };
+            }
+            Prefix::Yank => {
+                self.prefix = Prefix::None;
+                let register = self.take_register();
+                let count = self.take_count();
+                return if c == 'y' {
+                    VimCommand::YankRows { count, register }
+                } else {
+                    VimCommand::Pending
+                };
+            }
+            Prefix::MacroRecord => {
+                self.prefix = Prefix::None;
+                self.take_count();
+                self.take_register();
+                return if c.is_ascii_alphabetic() {
+                    let reg = c.to_ascii_lowercase();
+                    self.recording = Some(reg);
+                    self.recording_buffer.clear();
+                    self.last_macro = Some(reg);
+                    VimCommand::StartMacro(reg)
+                } else {
+                    VimCommand::Pending
+                };
+            }
+            Prefix::MacroPlay => {
+                self.prefix = Prefix::None;
+                let count = self.take_count();
+                let reg = if c == '@' {
+                    self.last_macro
+                } else if c.is_ascii_alphabetic() {
+                    Some(c.to_ascii_lowercase())
+                } else {
+                    None
+                };
+                return match reg {
+                    Some(reg) => {
+                        self.last_macro = Some(reg);
+                        VimCommand::PlayMacro { register: reg, count }
+                    }
+                    None => VimCommand::Pending,
+                };
+            }
         }
         if let Some(digit) = c.to_digit(10)
             && (digit != 0 || self.count.is_some())
@@ -495,6 +809,66 @@ impl VimState {
             ':' => {
                 self.reset();
                 self.cmdline = Some(String::new());
+                return VimCommand::Pending;
+            }
+            'x' => {
+                let count = self.take_count();
+                return VimCommand::ClearCells { count };
+            }
+            '"' => {
+                self.prefix = Prefix::Register;
+                return VimCommand::Pending;
+            }
+            'd' => {
+                self.prefix = Prefix::Delete;
+                return VimCommand::Pending;
+            }
+            'y' => {
+                self.prefix = Prefix::Yank;
+                return VimCommand::Pending;
+            }
+            'p' => {
+                let register = self.take_register();
+                self.reset();
+                return VimCommand::PasteAfter { register };
+            }
+            'P' => {
+                let register = self.take_register();
+                self.reset();
+                return VimCommand::PasteBefore { register };
+            }
+            'c' => {
+                self.reset();
+                return VimCommand::ChangeCell;
+            }
+            'o' => {
+                self.reset();
+                return VimCommand::InsertRowBelow;
+            }
+            'O' => {
+                self.reset();
+                return VimCommand::InsertRowAbove;
+            }
+            'u' => {
+                self.reset();
+                return VimCommand::Undo;
+            }
+            '.' => {
+                let count = self.take_count();
+                return VimCommand::RepeatChange { count };
+            }
+            'q' => {
+                if let Some(reg) = self.recording.take() {
+                    let buf = std::mem::take(&mut self.recording_buffer);
+                    self.macros.insert(reg, buf);
+                    self.reset();
+                    return VimCommand::StopMacro;
+                }
+                self.prefix = Prefix::MacroRecord;
+                return VimCommand::Pending;
+            }
+            '@' => {
+                self.prefix = Prefix::MacroPlay;
                 return VimCommand::Pending;
             }
             _ => {
@@ -1176,5 +1550,221 @@ mod tests {
         assert_eq!(j.newer(1), Some(at(10)));
         assert_eq!(j.newer(1), Some(at(20)));
         assert_eq!(j.newer(1), None);
+    }
+
+    #[test]
+    fn clear_cells_and_change_cell() {
+        let mut s = VimState::default();
+        assert_eq!(last(&mut s, "x"), VimCommand::ClearCells { count: None });
+        assert_eq!(
+            last(&mut s, "3x"),
+            VimCommand::ClearCells { count: Some(3) }
+        );
+        assert_eq!(last(&mut s, "c"), VimCommand::ChangeCell);
+    }
+
+    #[test]
+    fn dd_and_dc_delete_lines() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "dd"),
+            VimCommand::DeleteLines {
+                axis: Axis::Rows,
+                count: None,
+                register: None
+            }
+        );
+        assert_eq!(
+            last(&mut s, "3dd"),
+            VimCommand::DeleteLines {
+                axis: Axis::Rows,
+                count: Some(3),
+                register: None
+            }
+        );
+        assert_eq!(
+            last(&mut s, "dc"),
+            VimCommand::DeleteLines {
+                axis: Axis::Cols,
+                count: None,
+                register: None
+            }
+        );
+        // An unmapped second key after `d` is swallowed, not treated as
+        // a fresh command.
+        assert_eq!(last(&mut s, "dz"), VimCommand::Pending);
+    }
+
+    #[test]
+    fn yy_yanks_rows_only() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "yy"),
+            VimCommand::YankRows {
+                count: None,
+                register: None
+            }
+        );
+        assert_eq!(
+            last(&mut s, "2yy"),
+            VimCommand::YankRows {
+                count: Some(2),
+                register: None
+            }
+        );
+        // `y` isn't an operator over anything but another `y`.
+        assert_eq!(last(&mut s, "yz"), VimCommand::Pending);
+    }
+
+    #[test]
+    fn named_register_before_or_after_the_count() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "\"a3yy"),
+            VimCommand::YankRows {
+                count: Some(3),
+                register: Some('a')
+            }
+        );
+        assert_eq!(
+            last(&mut s, "3\"add"),
+            VimCommand::DeleteLines {
+                axis: Axis::Rows,
+                count: Some(3),
+                register: Some('a')
+            }
+        );
+        assert_eq!(
+            last(&mut s, "\"bp"),
+            VimCommand::PasteAfter {
+                register: Some('b')
+            }
+        );
+        assert_eq!(
+            last(&mut s, "\"BP"),
+            VimCommand::PasteBefore {
+                register: Some('b')
+            }
+        );
+    }
+
+    #[test]
+    fn a_stray_register_prefix_is_dropped_by_an_unrelated_command() {
+        let mut s = VimState::default();
+        press(&mut s, "\"a");
+        assert_eq!(s.pending_display(), "\"a");
+        // `j` doesn't take a register, so it's dropped rather than
+        // leaking into a later `yy`.
+        last(&mut s, "j");
+        assert_eq!(
+            last(&mut s, "yy"),
+            VimCommand::YankRows {
+                count: None,
+                register: None
+            }
+        );
+    }
+
+    #[test]
+    fn insert_rows_undo_redo_and_bump() {
+        let mut s = VimState::default();
+        assert_eq!(last(&mut s, "o"), VimCommand::InsertRowBelow);
+        assert_eq!(last(&mut s, "O"), VimCommand::InsertRowAbove);
+        assert_eq!(last(&mut s, "u"), VimCommand::Undo);
+        assert_eq!(
+            s.feed(&Key::Char('r'), &ctrl()),
+            Some(VimCommand::Redo)
+        );
+        assert_eq!(
+            s.feed(&Key::Char('a'), &ctrl()),
+            Some(VimCommand::Increment { count: None })
+        );
+        press(&mut s, "5");
+        assert_eq!(
+            s.feed(&Key::Char('x'), &ctrl()),
+            Some(VimCommand::Decrement { count: Some(5) })
+        );
+    }
+
+    #[test]
+    fn dot_repeat_takes_an_optional_fresh_count() {
+        let mut s = VimState::default();
+        assert_eq!(last(&mut s, "."), VimCommand::RepeatChange { count: None });
+        assert_eq!(
+            last(&mut s, "3."),
+            VimCommand::RepeatChange { count: Some(3) }
+        );
+    }
+
+    #[test]
+    fn macro_record_and_play() {
+        let mut s = VimState::default();
+        assert_eq!(last(&mut s, "qa"), VimCommand::StartMacro('a'));
+        assert!(s.is_recording());
+        assert_eq!(s.pending_display(), "recording ");
+        // Keystrokes recorded by the app (`record_key`), not `feed`
+        // itself — simulated directly here, the same shape
+        // `CalcApp::route_to_vim`/`handle` append in practice.
+        s.record_key(Key::Char('j'), Modifiers::default());
+        s.record_key(Key::Char('j'), Modifiers::default());
+        assert_eq!(last(&mut s, "q"), VimCommand::StopMacro);
+        assert!(!s.is_recording());
+        assert_eq!(
+            s.macro_keys('a'),
+            Some(vec![
+                (Key::Char('j'), Modifiers::default()),
+                (Key::Char('j'), Modifiers::default()),
+            ])
+        );
+        assert_eq!(
+            last(&mut s, "@a"),
+            VimCommand::PlayMacro {
+                register: 'a',
+                count: None
+            }
+        );
+        assert_eq!(
+            last(&mut s, "3@@"),
+            VimCommand::PlayMacro {
+                register: 'a',
+                count: Some(3)
+            }
+        );
+        // `@` doesn't know which registers actually hold a recording —
+        // `CalcApp::vim_play_macro` is what reports a register that was
+        // never recorded.
+        assert_eq!(
+            last(&mut s, "@z"),
+            VimCommand::PlayMacro {
+                register: 'z',
+                count: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_bare_q_before_any_recording_waits_for_a_register_letter() {
+        let mut s = VimState::default();
+        press(&mut s, "q");
+        assert_eq!(s.pending_display(), "q");
+        assert!(!s.is_recording());
+        // A non-letter cancels the attempt instead of recording into
+        // garbage.
+        assert_eq!(last(&mut s, "5"), VimCommand::Pending);
+        assert!(!s.is_recording());
+    }
+
+    #[test]
+    fn register_snapshot_line_count_follows_its_axis() {
+        let rows = RegisterSnapshot {
+            axis: Axis::Rows,
+            rows: vec![vec![json!(1), json!(2)], vec![json!(3), json!(4)]],
+        };
+        assert_eq!(rows.line_count(), 2);
+        let cols = RegisterSnapshot {
+            axis: Axis::Cols,
+            rows: vec![vec![json!(1), json!(2)], vec![json!(3), json!(4)]],
+        };
+        assert_eq!(cols.line_count(), 2);
     }
 }
