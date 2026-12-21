@@ -20,7 +20,7 @@ use quadraui::testing::ConformanceDriver;
 use quadraui::tui::testing::TuiDriver;
 use quadraui::{Key, Modifiers, NamedKey, UiEvent};
 
-use quadracalc_core::{CalcApp, agent};
+use quadracalc_core::{CalcApp, Keymap, agent};
 
 fn ctrl(c: char) -> UiEvent {
     UiEvent::KeyPressed {
@@ -583,4 +583,12 @@ fn tui_file_backstage_opens_and_routes_nav_and_cards() {
 fn tui_keymap_toggle_swaps_the_status_bar_mode_badge() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}
+
+#[test]
+fn tui_vim_counts_and_command_line_goto() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = TuiDriver::new(app, 80, 20);
+    scenarios::vim_counts_and_command_line_goto(&mut driver);
 }

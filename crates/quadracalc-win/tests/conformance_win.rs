@@ -24,7 +24,7 @@ mod scenarios;
 
 use quadraui::win::testing::WinDriver;
 
-use quadracalc_core::{CalcApp, agent};
+use quadracalc_core::{CalcApp, Keymap, agent};
 
 // Win-GUI's native unit is the pixel, like GTK's — see
 // `quadracalc-gtk`'s own `tests/conformance_gtk.rs` for the sizing
@@ -349,4 +349,12 @@ fn win_file_backstage_opens_and_routes_nav_and_cards() {
 fn win_keymap_toggle_swaps_the_status_bar_mode_badge() {
     let mut driver = WinDriver::new(CalcApp::new(), W, H);
     scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}
+
+#[test]
+fn win_vim_counts_and_command_line_goto() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = WinDriver::new(app, W, H);
+    scenarios::vim_counts_and_command_line_goto(&mut driver);
 }

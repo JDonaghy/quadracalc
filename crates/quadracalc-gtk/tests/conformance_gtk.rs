@@ -12,7 +12,7 @@ mod scenarios;
 
 use quadraui::gtk::testing::GtkDriver;
 
-use quadracalc_core::{CalcApp, agent};
+use quadracalc_core::{CalcApp, Keymap, agent};
 
 /// GTK's native unit is the pixel, not the TUI cell — these are sized to
 /// comfortably fit the same `CalcApp` grid the TUI runner's 80×20/80×24
@@ -350,4 +350,12 @@ fn gtk_file_backstage_opens_and_routes_nav_and_cards() {
 fn gtk_keymap_toggle_swaps_the_status_bar_mode_badge() {
     let mut driver = GtkDriver::new(CalcApp::new(), W, H);
     scenarios::keymap_toggle_swaps_the_status_bar_mode_badge(&mut driver);
+}
+
+#[test]
+fn gtk_vim_counts_and_command_line_goto() {
+    let mut app = CalcApp::new();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = GtkDriver::new(app, W, H);
+    scenarios::vim_counts_and_command_line_goto(&mut driver);
 }

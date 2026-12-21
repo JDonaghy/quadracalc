@@ -6907,4 +6907,232 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+
+    /// A `CalcApp` on the sample workbook with the vim keymap active.
+    fn vim_app() -> (CalcApp, TuiBackend) {
+        let mut app = CalcApp::with_sample().unwrap();
+        app.set_keymap(Keymap::Vim);
+        let mut b = backend();
+        app.setup(&mut b);
+        (app, b)
+    }
+
+    fn vim_keys(app: &mut CalcApp, b: &mut TuiBackend, keys: &str) {
+        for c in keys.chars() {
+            app.handle(
+                UiEvent::KeyPressed {
+                    key: Key::Char(c),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                },
+                b,
+            );
+        }
+    }
+
+    fn vim_ctrl(app: &mut CalcApp, b: &mut TuiBackend, c: char) {
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Char(c),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                },
+                repeat: false,
+            },
+            b,
+        );
+    }
+
+    /// `hjkl` with counts move the cursor, and a letter vim doesn't map
+    /// never opens a cell edit in normal mode.
+    #[test]
+    fn vim_counts_move_and_letters_never_start_an_edit() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "5j");
+        assert_eq!(app.cursor().a1(), "A6");
+        vim_keys(&mut app, &mut b, "2lk");
+        assert_eq!(app.cursor().a1(), "C5");
+        vim_keys(&mut app, &mut b, "zxq");
+        assert!(
+            app.grid.editing.is_none(),
+            "normal mode never types into a cell"
+        );
+        assert_eq!(app.cell_input("C5"), "");
+        vim_keys(&mut app, &mut b, "3");
+        assert_eq!(app.view().vim_pending, "3", "a half-typed count shows");
+        vim_keys(&mut app, &mut b, "h");
+        assert_eq!(app.cursor().a1(), "A5");
+        assert_eq!(app.view().vim_pending, "");
+    }
+
+    /// The Excel keymap is untouched: a plain `j` still starts typing.
+    #[test]
+    fn excel_keymap_still_types_letters_into_the_cell() {
+        let mut app = CalcApp::with_sample().unwrap();
+        let mut b = backend();
+        app.setup(&mut b);
+        vim_keys(&mut app, &mut b, "j");
+        assert!(app.grid.editing.is_some());
+        assert_eq!(app.view().vim_pending, "");
+    }
+
+    /// `G` lands on the last used row, `gg` back on row 1; both go on
+    /// the jumplist, so `Ctrl-o` and `Ctrl-i` (Tab) walk back and forth.
+    #[test]
+    fn vim_g_and_gg_and_the_jumplist() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "lG");
+        let bottom = app.cursor();
+        assert!(
+            bottom.row > 7,
+            "G goes to the last used row, got {}",
+            bottom.a1()
+        );
+        assert_eq!(bottom.col, 1, "G keeps the column");
+        vim_keys(&mut app, &mut b, "gg");
+        assert_eq!(app.cursor().a1(), "B1");
+        vim_keys(&mut app, &mut b, "4G");
+        assert_eq!(app.cursor().a1(), "B4");
+
+        vim_ctrl(&mut app, &mut b, 'o');
+        assert_eq!(app.cursor().a1(), "B1");
+        vim_ctrl(&mut app, &mut b, 'o');
+        assert_eq!(app.cursor(), bottom);
+        app.handle(key(NamedKey::Tab, Modifiers::default()), &mut b);
+        assert_eq!(app.cursor().a1(), "B1");
+        vim_ctrl(&mut app, &mut b, 'i');
+        assert_eq!(app.cursor().a1(), "B4");
+    }
+
+    /// `ma` sets a mark and `'a` returns to it.
+    #[test]
+    fn vim_marks_round_trip() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "2j3lma");
+        vim_keys(&mut app, &mut b, "gg0");
+        assert_eq!(app.cursor().a1(), "A1");
+        vim_keys(&mut app, &mut b, "'a");
+        assert_eq!(app.cursor().a1(), "D3");
+        vim_keys(&mut app, &mut b, "'z");
+        assert_eq!(app.view().error.as_deref(), Some("Mark not set: z"));
+    }
+
+    /// `:B7` + Enter goes to B7; the half-typed line shows in the status
+    /// bar; something that isn't an address is reported.
+    #[test]
+    fn vim_command_line_goto() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, ":B7");
+        assert_eq!(app.view().vim_pending, ":B7");
+        assert_eq!(app.cursor().a1(), "A1");
+        app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(app.cursor().a1(), "B7");
+        assert_eq!(app.view().vim_pending, "");
+        assert!(app.palette.is_none(), "`:` is vim's command line here");
+
+        vim_keys(&mut app, &mut b, ":3");
+        app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(app.cursor().a1(), "B3");
+
+        vim_keys(&mut app, &mut b, ":nope");
+        app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        assert_eq!(
+            app.view().error.as_deref(),
+            Some("Not a cell address: nope")
+        );
+    }
+
+    /// `gd` on `=SUM(B2:B3)` jumps to B2.
+    #[test]
+    fn vim_gd_jumps_to_the_first_precedent() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, ":B4");
+        app.handle(key(NamedKey::Enter, Modifiers::default()), &mut b);
+        vim_keys(&mut app, &mut b, "gd");
+        assert_eq!(app.cursor().a1(), "B2");
+        vim_ctrl(&mut app, &mut b, 'o');
+        assert_eq!(app.cursor().a1(), "B4", "gd goes on the jumplist");
+        vim_keys(&mut app, &mut b, "kkgd");
+        assert_eq!(app.view().error.as_deref(), Some("No precedents for B2"));
+    }
+
+    /// `0`, `^`, `$`, `w`, `b` and `f`/`;` within the sample's first row.
+    #[test]
+    fn vim_row_motions_over_real_data() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "w");
+        assert_eq!(app.cursor().a1(), "B1");
+        vim_keys(&mut app, &mut b, "w");
+        assert_eq!(app.cursor().a1(), "D1", "C1 is empty");
+        vim_keys(&mut app, &mut b, "b0");
+        assert_eq!(app.cursor().a1(), "A1");
+        vim_keys(&mut app, &mut b, "fd");
+        assert_eq!(
+            app.cursor().a1(),
+            "E1",
+            "first cell right of A1 starting with d"
+        );
+        vim_keys(&mut app, &mut b, ",");
+        assert_eq!(app.cursor().a1(), "E1", "nothing left of E1 starts with d");
+        vim_keys(&mut app, &mut b, "0ft");
+        assert_eq!(app.cursor().a1(), "D1");
+        vim_keys(&mut app, &mut b, "j^");
+        assert_eq!(app.cursor().a1(), "A2");
+        vim_keys(&mut app, &mut b, "6j$");
+        assert_eq!(app.cursor().a1(), "B8");
+    }
+
+    /// `gt`/`gT` step through sheets, and `{count}gt` picks one by
+    /// number; a mark on another sheet switches back to it.
+    #[test]
+    fn vim_sheet_switching_and_cross_sheet_marks() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "jma");
+        app.execute("home.insertSheet", json!({"name": "Data"}))
+            .unwrap();
+        app.activate_sheet(0).unwrap();
+        vim_keys(&mut app, &mut b, "gt");
+        assert_eq!(app.active_sheet_index(), 1);
+        vim_keys(&mut app, &mut b, "gT");
+        assert_eq!(app.active_sheet_index(), 0);
+        vim_keys(&mut app, &mut b, "2gt");
+        assert_eq!(app.active_sheet_index(), 1);
+        vim_keys(&mut app, &mut b, "'a");
+        assert_eq!(app.active_sheet_index(), 0);
+        assert_eq!(app.cursor().a1(), "A2");
+    }
+
+    /// `Ctrl-d` moves half a screen down and scrolls with it; `Ctrl-u`
+    /// comes back. `Ctrl-f` under vim is a page, not Find.
+    #[test]
+    fn vim_ctrl_paging_wins_over_excel_chords() {
+        let (mut app, mut b) = vim_app();
+        vim_ctrl(&mut app, &mut b, 'd');
+        let after_d = app.cursor().row;
+        assert!(after_d > 0);
+        vim_ctrl(&mut app, &mut b, 'u');
+        assert_eq!(app.cursor().row, 0);
+        vim_ctrl(&mut app, &mut b, 'f');
+        assert!(app.cursor().row > after_d);
+        assert!(
+            app.find.is_none(),
+            "Ctrl-f pages under vim instead of opening Find"
+        );
+        assert!(app.grid.row_scroll > 0, "paging scrolls the view");
+    }
+
+    /// `H`/`L` land on the top and bottom visible rows.
+    #[test]
+    fn vim_h_and_l_use_the_visible_rows() {
+        let (mut app, mut b) = vim_app();
+        vim_keys(&mut app, &mut b, "L");
+        let bottom = app.cursor().row;
+        assert!(bottom > 0);
+        assert_eq!(app.grid.row_scroll, 0, "L never scrolls");
+        vim_keys(&mut app, &mut b, "H");
+        assert_eq!(app.cursor().row, 0);
+        vim_keys(&mut app, &mut b, "M");
+        assert_eq!(app.cursor().row, bottom / 2);
+    }
 }
