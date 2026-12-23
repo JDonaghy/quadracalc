@@ -3080,9 +3080,9 @@ dependencies = [
 
 [[package]]
 name = "quadraui"
-version = "0.23.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d631f70bf9cac6111d48afdbed2ef15a3bac2d88fba7c99aff48aa1054959cf9"
+checksum = "8cfe056e1ad074af3338ffe3ab79ff5a8b263718d00527c337db33bd94aabe37"
 dependencies = [
  "arboard",
  "block2",
@@ -3140,7 +3140,7 @@ dependencies = [
 [[package]]
 name = "quadraui-mcp"
 version = "0.1.0"
-source = "git+https://github.com/JDonaghy/quadraui?rev=b491f58d22e7d57ec5e1b906a0ee13bf06be8928#b491f58d22e7d57ec5e1b906a0ee13bf06be8928"
+source = "git+https://github.com/JDonaghy/quadraui?rev=c0b3ace59685e1d796f29cbdc323c01741dd62d7#c0b3ace59685e1d796f29cbdc323c01741dd62d7"
 dependencies = [
  "quadraui",
  "serde_json",
