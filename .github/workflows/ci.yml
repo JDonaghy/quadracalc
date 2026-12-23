@@ -26,6 +26,10 @@ jobs:
 
   macos:
     name: macOS window
+    # The repository variable `SKIP_MACOS_CI=true` skips this job while
+    # GitHub's hosted macOS arm64 runners have no capacity; coord's own Test
+    # stage still builds and tests quadracalc-mac on a real Mac.
+    if: vars.SKIP_MACOS_CI != 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
