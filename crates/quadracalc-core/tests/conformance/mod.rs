@@ -2220,10 +2220,7 @@ pub fn vim_paste_mid_edit_keeps_insert_mode<D: ConformanceDriver + DriverInput>(
     switch_to_vim_keymap(d);
     d.type_text("cab");
     d.dispatch(UiEvent::ClipboardPaste("YZ".to_string()));
-    assert!(
-        d.screen_has("abYZ"),
-        "the paste should insert at the caret"
-    );
+    assert!(d.screen_has("abYZ"), "the paste should insert at the caret");
     d.type_text("x");
     ConformanceDriver::press_named(d, NamedKey::Enter);
     assert!(
