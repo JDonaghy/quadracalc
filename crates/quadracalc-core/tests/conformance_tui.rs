@@ -668,3 +668,15 @@ fn tui_vim_point_mode_keeps_insert_mode() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::vim_point_mode_keeps_insert_mode(&mut driver);
 }
+
+#[test]
+fn tui_vim_paste_mid_edit_keeps_insert_mode() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_paste_mid_edit_keeps_insert_mode(&mut driver);
+}
+
+#[test]
+fn tui_vim_formula_bar_click_mid_edit_keeps_insert_mode() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_formula_bar_click_mid_edit_keeps_insert_mode(&mut driver);
+}

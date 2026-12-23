@@ -31,7 +31,7 @@
 //! drive yet when this file was first written.
 
 use quadraui::primitives::tab_bar::{TabBarSubPart, tab_part_center};
-use quadraui::testing::{ConformanceDriver, DriverInput};
+use quadraui::testing::{Anchor, ConformanceDriver, DriverInput};
 use quadraui::{Key, Modifiers, MouseButton, NamedKey, UiEvent, WidgetId};
 
 use quadracalc_core::ribbon::RIBBON_TAB_BAR_ID;
@@ -2204,5 +2204,68 @@ pub fn vim_point_mode_keeps_insert_mode<D: ConformanceDriver + DriverInput>(d: &
     assert!(
         d.screen_has("8484"),
         "the formula =A1*2 should commit and evaluate"
+    );
+}
+
+/// Under the vim keymap, a paste mid-edit (`UiEvent::ClipboardPaste`,
+/// `CalcApp::apply_edit_op`) must not desync the live vim session —
+/// that path writes `CellGrid::editing`'s text directly, which
+/// `CellGrid::keymap_session` would otherwise treat as a stale session
+/// and rebuild from scratch in Normal mode, discarding Insert mode. The
+/// discriminator is what the very next key does: typed into a session
+/// still in Insert mode it's inserted literally; run as a Normal-mode
+/// command instead (`x`, delete-under-cursor) it shrinks the text rather
+/// than extending it. Needs a blank `CalcApp::new()` as its fixture.
+pub fn vim_paste_mid_edit_keeps_insert_mode<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    switch_to_vim_keymap(d);
+    d.type_text("cab");
+    d.dispatch(UiEvent::ClipboardPaste("YZ".to_string()));
+    assert!(
+        d.screen_has("abYZ"),
+        "the paste should insert at the caret"
+    );
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("abYZx"),
+        "a paste mid-edit must not drop the vim session out of Insert mode \
+         — otherwise the next key (`x`) runs as a Normal-mode command \
+         (delete-under-cursor) instead of being typed"
+    );
+}
+
+/// Under the vim keymap, a formula-bar click repositioning the caret
+/// mid-edit (`CalcApp::route_to_formula_field`) must not desync the live
+/// vim session either — same failure mode as
+/// [`vim_paste_mid_edit_keeps_insert_mode`], a different host-side write
+/// to `CellGrid::editing` that bypasses the session entirely. The formula
+/// bar is painted above the grid, so `click_text_at` lands on its own
+/// occurrence of the in-progress text rather than the cell's (the same
+/// precedent `tests/editing.rs`'s own `formula_bar_click_starts_edit_mode`
+/// relies on for an idle cell). `Anchor::LeftEdge` moves the caret away
+/// from the end of the text, where typing left it, so the click actually
+/// changes `(cursor, selection_anchor)` rather than leaving them exactly
+/// as the session itself already has them. Needs a blank `CalcApp::new()`
+/// as its fixture.
+pub fn vim_formula_bar_click_mid_edit_keeps_insert_mode<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    switch_to_vim_keymap(d);
+    d.type_text("cabc");
+    assert!(
+        d.screen_has("abc"),
+        "the in-progress text should be on screen before the click"
+    );
+    d.click_text_at("abc", Anchor::LeftEdge);
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    let inserted = ["xabc", "axbc", "abxc", "abcx"]
+        .iter()
+        .any(|s| d.screen_has(s));
+    assert!(
+        inserted,
+        "a formula-bar click mid-edit must not drop the vim session out of \
+         Insert mode — otherwise the next key (`x`) runs as a Normal-mode \
+         command (delete-under-cursor) instead of being typed"
     );
 }

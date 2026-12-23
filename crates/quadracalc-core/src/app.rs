@@ -5649,9 +5649,18 @@ impl CalcApp {
         // Under `Keymap::Vim`, a key that would finish a pending vim
         // chord or count is the keymap's, never point mode's: stealing it
         // would strand the chord (`CellGrid::edit_keymap_has_pending_input`).
+        // Likewise once the session itself has stepped back to Normal mode
+        // (`Esc`): a vim user expects an arrow there to move the caret like
+        // any other Normal-mode motion, not insert a cell reference.
+        // `edit_keymap_mode_label` reports `""` for a non-vim keymap or no
+        // session yet, so this only ever narrows the vim case.
         if let Some(edit) = &self.grid.editing
             && self.grid.edit_mode == CellEditMode::Enter
             && !self.grid.edit_keymap_has_pending_input(&self.grid_state)
+            && !self
+                .grid
+                .edit_keymap_mode_label(&self.grid_state)
+                .eq_ignore_ascii_case("normal")
         {
             let page_rows = self
                 .grid
@@ -5853,21 +5862,22 @@ impl CalcApp {
                 );
                 if self.grid.edit_keymap.is_some() {
                     // Under `Keymap::Vim` the reference goes in through
-                    // `CellGrid::insert_bypassing_keymap`, never as keys
-                    // and never by rewriting `editing` (which would make
-                    // the grid rebuild its vim session in Normal mode,
-                    // losing Insert mode, undo and the `.` register).
-                    // That API only inserts at the caret, so the first
-                    // arrow inserts a reference, and a further arrow that
-                    // would have to replace it is ignored: the reference
-                    // stays as it is until another key ends the session.
-                    if splice_at.0 != splice_at.1 {
-                        return Reaction::Continue;
-                    }
-                    if let Handled::Event(event) =
-                        self.grid
-                            .insert_bypassing_keymap(&edit, &text, &mut self.grid_state)
-                    {
+                    // `CellGrid::replace_range_bypassing_keymap`, never as
+                    // keys and never by rewriting `editing` directly
+                    // (which would make the grid rebuild its vim session
+                    // in Normal mode, losing Insert mode, undo and the
+                    // `.` register). `splice_at` names the exact byte
+                    // range `PointSession::advance` wants replaced — the
+                    // first arrow's own `(cursor, cursor)` for a plain
+                    // insert, a later arrow's wider range to extend or
+                    // move the reference it already inserted — so this
+                    // single call covers every step, not just the first.
+                    if let Handled::Event(event) = self.grid.replace_range_bypassing_keymap(
+                        &edit,
+                        splice_at.0..splice_at.1,
+                        &text,
+                        &mut self.grid_state,
+                    ) {
                         self.apply_grid_event(event);
                     }
                     self.point_mode = Some(session);
@@ -6443,6 +6453,19 @@ impl CalcApp {
             selection_anchor,
             placeholder: edit.placeholder,
         });
+        // A click or drag here moves the caret/selection directly, the
+        // same bespoke `TextField` path a paste takes (see
+        // `Self::apply_edit_op`), bypassing `CellGrid::handle` and its
+        // vim session entirely. `CellGrid::keymap_session` treats a live
+        // session whose own cursor/anchor disagree with `editing` as
+        // stale and rebuilds it from scratch in Normal mode — so without
+        // this, a formula-bar click mid-edit would silently drop a vim
+        // user out of Insert the same way `start_editing` guards against
+        // for the click that opens the edit. `flush_vim_insert` resyncs
+        // on the very next keypress, same as `start_editing`'s own set.
+        if self.grid.edit_keymap.is_some() {
+            self.vim_insert_pending = true;
+        }
     }
 
     /// Scroll the grid by a wheel `delta` (positive `y` = toward the top),
@@ -6837,7 +6860,36 @@ impl CalcApp {
     /// `apply_edit_op`, the same flat byte-offset editor `CellGrid`'s
     /// internal `apply_edit` uses, since `CellGrid` exposes no public
     /// edit-buffer-mutation entry point of its own.
+    ///
+    /// Under `Keymap::Vim` this goes through
+    /// `CellGrid::replace_range_bypassing_keymap` instead, never through
+    /// the scratch `TextField` above: that path writes `self.grid.editing`
+    /// directly, and the live vim session treats any caret/selection it
+    /// didn't itself produce as stale, rebuilding from scratch in Normal
+    /// mode — exactly the desync a paste mid-Insert must not cause. The
+    /// only caller passes `EditOp::InsertText`, a paste that can replace
+    /// an active selection rather than only insert at the caret, which is
+    /// why `replace_range_bypassing_keymap` (an explicit byte range) is
+    /// used here rather than `insert_bypassing_keymap` (always the
+    /// session's own current selection).
     fn apply_edit_op(&mut self, op: EditOp) {
+        if self.grid.edit_keymap.is_some()
+            && let EditOp::InsertText(text) = &op
+            && let Some(edit) = self.grid.editing.clone()
+        {
+            let range = match edit.selection_anchor {
+                Some(anchor) if anchor < edit.cursor => anchor..edit.cursor,
+                Some(anchor) => edit.cursor..anchor,
+                None => edit.cursor..edit.cursor,
+            };
+            if let Handled::Event(event) =
+                self.grid
+                    .replace_range_bypassing_keymap(&edit, range, text, &mut self.grid_state)
+            {
+                self.apply_grid_event(event);
+            }
+            return;
+        }
         let Some(edit) = self.grid.editing.take() else {
             return;
         };
