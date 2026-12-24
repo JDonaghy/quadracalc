@@ -680,3 +680,9 @@ fn tui_vim_formula_bar_click_mid_edit_keeps_insert_mode() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::vim_formula_bar_click_mid_edit_keeps_insert_mode(&mut driver);
 }
+
+#[test]
+fn tui_vim_formula_bar_click_at_caret_types_no_stray_i() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
+    scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
+}

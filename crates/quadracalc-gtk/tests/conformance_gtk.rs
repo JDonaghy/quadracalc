@@ -447,3 +447,9 @@ fn gtk_vim_formula_bar_click_mid_edit_keeps_insert_mode() {
     let mut driver = GtkDriver::new(CalcApp::new(), W, H);
     scenarios::vim_formula_bar_click_mid_edit_keeps_insert_mode(&mut driver);
 }
+
+#[test]
+fn gtk_vim_formula_bar_click_at_caret_types_no_stray_i() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
+}

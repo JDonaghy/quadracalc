@@ -1490,6 +1490,12 @@ impl CalcApp {
     /// plain keypress, a formula-bar click, [`Self::insert_function_call`])
     /// funnels through this one place to build the [`CellEditState`].
     fn start_editing(&mut self, text: String) {
+        // A fresh edit gets a fresh vim session: dropping any leftover one
+        // (say, from an earlier host-ended edit of this same cell with the
+        // same text and caret) means `CellGrid::keymap_session` always
+        // rebuilds it in Normal mode, so `flush_vim_insert`'s `i` always
+        // lands as the Insert command rather than as typed text.
+        self.grid_state.keymap_edit = KeymapEditSlot::default();
         self.vim_insert_pending = true;
         let cursor = text.len();
         self.grid.editing = Some(CellEditState {
@@ -5649,18 +5655,19 @@ impl CalcApp {
         // Under `Keymap::Vim`, a key that would finish a pending vim
         // chord or count is the keymap's, never point mode's: stealing it
         // would strand the chord (`CellGrid::edit_keymap_has_pending_input`).
-        // Likewise once the session itself has stepped back to Normal mode
-        // (`Esc`): a vim user expects an arrow there to move the caret like
-        // any other Normal-mode motion, not insert a cell reference.
-        // `edit_keymap_mode_label` reports `""` for a non-vim keymap or no
-        // session yet, so this only ever narrows the vim case.
+        // Likewise whenever the session is in any mode but Insert (Normal
+        // after `Esc`, or a Visual sub-mode): a vim user expects an arrow
+        // there to move the caret or extend the selection like any other
+        // motion, not insert a cell reference. `edit_keymap_mode_label`
+        // reports `""` for a non-vim keymap or no session yet, which point
+        // mode still takes, so this only ever narrows the vim case.
         if let Some(edit) = &self.grid.editing
             && self.grid.edit_mode == CellEditMode::Enter
             && !self.grid.edit_keymap_has_pending_input(&self.grid_state)
-            && !self
-                .grid
-                .edit_keymap_mode_label(&self.grid_state)
-                .eq_ignore_ascii_case("normal")
+            && matches!(
+                self.grid.edit_keymap_mode_label(&self.grid_state),
+                m if m.is_empty() || m.eq_ignore_ascii_case("insert")
+            )
         {
             let page_rows = self
                 .grid
@@ -6447,23 +6454,27 @@ impl CalcApp {
             .formula_state
             .anchor
             .filter(|&a| a != cursor && a <= text.len());
+        let changed =
+            (&text, cursor, selection_anchor) != (&edit.text, edit.cursor, edit.selection_anchor);
         self.grid.editing = Some(CellEditState {
             text,
             cursor,
             selection_anchor,
             placeholder: edit.placeholder,
         });
-        // A click or drag here moves the caret/selection directly, the
-        // same bespoke `TextField` path a paste takes (see
-        // `Self::apply_edit_op`), bypassing `CellGrid::handle` and its
-        // vim session entirely. `CellGrid::keymap_session` treats a live
-        // session whose own cursor/anchor disagree with `editing` as
-        // stale and rebuilds it from scratch in Normal mode — so without
-        // this, a formula-bar click mid-edit would silently drop a vim
-        // user out of Insert the same way `start_editing` guards against
-        // for the click that opens the edit. `flush_vim_insert` resyncs
-        // on the very next keypress, same as `start_editing`'s own set.
-        if self.grid.edit_keymap.is_some() {
+        // A click or drag here moves the caret/selection directly,
+        // bypassing `CellGrid::handle` and its vim session entirely.
+        // When that leaves `(text, cursor, selection_anchor)` unchanged
+        // (a click at the caret, past the end of the text, or the
+        // `MouseUp` after a press) the live session still matches and
+        // stays in whatever mode it was in, so nothing is resynced — an
+        // `i` sent then would be typed into the cell. When it does
+        // change them, the session is dropped outright (so it is
+        // deterministically rebuilt in Normal mode, even if a later drag
+        // lands back on its old caret) and `flush_vim_insert` puts it
+        // back in Insert at the new caret on the very next keypress.
+        if changed && self.grid.edit_keymap.is_some() {
+            self.grid_state.keymap_edit = KeymapEditSlot::default();
             self.vim_insert_pending = true;
         }
     }

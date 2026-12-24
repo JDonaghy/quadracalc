@@ -2266,3 +2266,39 @@ pub fn vim_formula_bar_click_mid_edit_keeps_insert_mode<D: ConformanceDriver + D
          command (delete-under-cursor) instead of being typed"
     );
 }
+
+/// Under the vim keymap, a formula-bar click that leaves the caret exactly
+/// where it already is (here, at the end of the in-progress text, where
+/// typing left it) must not inject anything into the edit. The live vim
+/// session still matches `CellGrid::editing` and is still in Insert mode,
+/// so `CalcApp::route_to_formula_field` must not queue the deferred `i`
+/// that resyncs a stale session — sent to an Insert-mode session, that `i`
+/// would be typed into the cell (`abc` + click + `x` → `abcix`). The
+/// counterpart of [`vim_formula_bar_click_mid_edit_keeps_insert_mode`],
+/// which covers a click that does move the caret. Needs a blank
+/// `CalcApp::new()` as its fixture.
+pub fn vim_formula_bar_click_at_caret_types_no_stray_i<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    switch_to_vim_keymap(d);
+    d.type_text("cabc");
+    assert!(
+        d.screen_has("abc"),
+        "the in-progress text should be on screen before the click"
+    );
+    d.click_text_at("abc", Anchor::RightEdge);
+    d.type_text("x");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    for stray in ["abcix", "abixc", "iabc", "aibc"] {
+        assert!(
+            !d.screen_has(stray),
+            "a formula-bar click that leaves the caret in place must not \
+             type a stray `i` into the edit (found {stray:?})"
+        );
+    }
+    assert!(
+        d.screen_has("abcx") || d.screen_has("abxc"),
+        "the key typed after a no-op formula-bar click should be inserted \
+         at the caret, still in Insert mode"
+    );
+}
