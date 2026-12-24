@@ -26,6 +26,7 @@ mod param_prompt;
 mod point_mode;
 mod quit_dialog;
 pub mod ribbon;
+mod search;
 mod sheet_view;
 mod sheets;
 mod sidebar;

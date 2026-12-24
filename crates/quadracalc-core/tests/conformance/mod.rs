@@ -2010,6 +2010,61 @@ pub fn vim_command_line_runs_ex_commands_and_omnibar<D: ConformanceDriver>(d: &m
     assert!(!d.screen_has("NORMAL"));
 }
 
+/// Vim's `/`/`n`/`:copen`, over both cell values and formulas: B4's
+/// own `=SUM(B2:B3)` is the fixture's one match reachable from A1
+/// whose displayed value is never the text "SUM" — only its formula
+/// is, so finding it at all proves this checks `sheet.read
+/// {"formulas": true}` too, not just what `crate::find`'s own Ctrl+F
+/// panel would (`crate::search`'s own module doc). "Tier" lives at
+/// both A6 and D1 (a value-only match, nothing else on the sheet
+/// contains that word) — in reading order D1 (row 0) comes before A6
+/// (row 5), so `/Tier` from A1 lands on D1 first; `n` steps on to A6;
+/// `:copen` opens a results list of both, closed again with Escape,
+/// which leaves the cursor exactly where it was. Needs `CalcApp::
+/// with_sample()` with `CalcApp::set_keymap(Keymap::Vim)` as its
+/// fixture.
+pub fn vim_slash_search_steps_through_matches_and_copen_lists_them<D: ConformanceDriver>(
+    d: &mut D,
+) {
+    assert!(d.screen_has("NORMAL"));
+
+    d.type_text("/SUM");
+    assert!(
+        d.screen_has("/SUM"),
+        "the search line should show what's typed"
+    );
+    d.press_named(NamedKey::Enter);
+    assert!(
+        d.screen_has("B4"),
+        "/SUM should find the match living only in B4's formula"
+    );
+    assert!(!d.screen_has("/SUM"), "Enter should close the search line");
+
+    // Back to A1 for a deterministic `/Tier` from the top.
+    d.type_text(":A1");
+    d.press_named(NamedKey::Enter);
+
+    d.type_text("/Tier");
+    d.press_named(NamedKey::Enter);
+    assert!(d.screen_has("D1"), "/Tier should jump to the first match");
+
+    d.type_text("n");
+    assert!(d.screen_has("A6"), "n should step to the next match");
+
+    d.type_text(":copen");
+    d.press_named(NamedKey::Enter);
+    assert!(
+        d.screen_has("Search results (2)"),
+        ":copen should list every match"
+    );
+    d.press_named(NamedKey::Escape);
+    assert!(
+        !d.screen_has("Search results"),
+        "Escape should close the results list"
+    );
+    assert!(d.screen_has("A6"), "Escape shouldn't have moved the cursor");
+}
+
 /// #140: `:map` binds a key to a command id — here `keymap.toggle`,
 /// mirroring the issue's own `a <A-m> :set keymap=vim` example — and
 /// pressing it runs that command under either [`crate::Keymap`]

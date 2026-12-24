@@ -392,6 +392,14 @@ fn win_vim_command_line_runs_ex_commands_and_omnibar() {
 }
 
 #[test]
+fn win_vim_slash_search_steps_through_matches_and_copen_lists_them() {
+    let mut app = CalcApp::with_sample().unwrap();
+    app.set_keymap(Keymap::Vim);
+    let mut driver = WinDriver::new(app, WIDE_W, WIDE_H);
+    scenarios::vim_slash_search_steps_through_matches_and_copen_lists_them(&mut driver);
+}
+
+#[test]
 fn win_user_mapping_runs_a_command_and_unmap_clears_it() {
     let mut app = CalcApp::new();
     app.set_keymap(Keymap::Vim);
