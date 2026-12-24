@@ -331,7 +331,15 @@ pub struct CalcApp {
     /// `find_hits` above despite the same `(row, col)` shape. Painted
     /// as `SEARCH_TINT` by `Self::refresh` until the next search
     /// replaces it; there is no `:nohlsearch` yet to clear it early.
+    /// These are always the sheet active at the moment the search ran
+    /// (`search_hits_sheet` says which) — `Self::refresh` only paints
+    /// them while that sheet is still the one on screen, so switching
+    /// sheets never carries one sheet's matches onto another's grid the
+    /// way real vim's `'hlsearch'` never crosses buffers either.
     search_hits: Vec<(usize, usize)>,
+    /// The sheet `search_hits` was computed against — see that field's
+    /// own doc.
+    search_hits_sheet: String,
     /// `:copen`'s results list while it's open — see `crate::search::
     /// ResultsList` and `Self::handle_search_results_event`.
     search_results: Option<ResultsList>,
@@ -670,6 +678,7 @@ impl CalcApp {
             find: None,
             find_hits: Vec::new(),
             search_hits: Vec::new(),
+            search_hits_sheet: String::new(),
             search_results: None,
             context_menu: None,
             context_menu_state: ContextMenuState::default(),
@@ -2268,9 +2277,15 @@ impl CalcApp {
         // A `HashSet` rather than `self.search_hits.contains`'s own
         // linear scan: this runs once per visible cell, every frame
         // vim's search highlight is live, not just while a search
-        // command itself is running.
+        // command itself is running. Empty on any sheet other than
+        // `search_hits_sheet` — see `search_hits`'s own doc for why a
+        // sheet switch must not carry another sheet's matches over.
         let search_hits: std::collections::HashSet<(usize, usize)> =
-            self.search_hits.iter().copied().collect();
+            if self.search_hits_sheet == self.active_sheet_name() {
+                self.search_hits.iter().copied().collect()
+            } else {
+                std::collections::HashSet::new()
+            };
         let cells: Vec<Vec<Cell>> = layout
             .rows
             .iter()
@@ -5030,6 +5045,15 @@ impl CalcApp {
         (values, inputs)
     }
 
+    /// Record a freshly computed `crate::search::hits` result together
+    /// with the sheet it was computed against (always the active one,
+    /// since `Self::search_occupancy` reads the active sheet) — see
+    /// `search_hits`'s own doc for why `Self::refresh` needs both.
+    fn set_search_hits(&mut self, hits: Vec<(usize, usize)>) {
+        self.search_hits = hits;
+        self.search_hits_sheet = self.active_sheet_name();
+    }
+
     /// `/pattern<CR>`/`?pattern<CR>`: compile `pattern` with vim's own
     /// defaults (case-sensitive unless `\c` says otherwise — there is
     /// no `:set ignorecase`/`:set smartcase` yet), recompute
@@ -5045,7 +5069,7 @@ impl CalcApp {
             }
         };
         let (values, inputs) = self.search_occupancy();
-        self.search_hits = search::hits(&query, &values, &inputs);
+        self.set_search_hits(search::hits(&query, &values, &inputs));
         match find::step(&self.search_hits, self.grid.cursor, forward) {
             Some(hit) => self.vim_jump(
                 Location {
@@ -5074,7 +5098,7 @@ impl CalcApp {
             }
         };
         let (values, inputs) = self.search_occupancy();
-        self.search_hits = search::hits(&query, &values, &inputs);
+        self.set_search_hits(search::hits(&query, &values, &inputs));
         let forward = last_forward != reverse;
         let mut cursor = self.grid.cursor;
         let mut landed = None;
@@ -5118,7 +5142,7 @@ impl CalcApp {
         };
         self.vim.last_search = Some((pattern.clone(), forward));
         let (values, inputs) = self.search_occupancy();
-        self.search_hits = search::hits(&query, &values, &inputs);
+        self.set_search_hits(search::hits(&query, &values, &inputs));
         match find::step(&self.search_hits, self.grid.cursor, forward) {
             Some(hit) => self.vim_jump(
                 Location {
@@ -5149,7 +5173,7 @@ impl CalcApp {
             }
         };
         let (values, inputs) = self.search_occupancy();
-        self.search_hits = search::hits(&query, &values, &inputs);
+        self.set_search_hits(search::hits(&query, &values, &inputs));
         if self.search_hits.is_empty() {
             self.error = Some(format!("E486: Pattern not found: {pattern}"));
             return;
@@ -5183,15 +5207,16 @@ impl CalcApp {
         let UiEvent::KeyPressed { key, modifiers, .. } = event else {
             return Reaction::Continue;
         };
+        let page = self.search_results_page_rows(backend);
         let Some(results) = self.search_results.as_mut() else {
             return Reaction::Continue;
         };
         match key {
             Key::Char('j') | Key::Named(NamedKey::Down) if !modifiers.ctrl && !modifiers.cmd => {
-                results.move_selection(1);
+                results.move_selection(1, page);
             }
             Key::Char('k') | Key::Named(NamedKey::Up) if !modifiers.ctrl && !modifiers.cmd => {
-                results.move_selection(-1);
+                results.move_selection(-1, page);
             }
             Key::Named(NamedKey::Enter) => {
                 if let Some(&hit) = results.hits.get(results.selected) {
@@ -6321,6 +6346,20 @@ impl CalcApp {
         let line = backend.line_height().max(1.0);
         let height = (line * 10.0).min(grid.height * 0.5);
         Rect::new(grid.x, grid.y + grid.height - height, grid.width, height)
+    }
+
+    /// How many hit rows `:copen`'s results box actually shows at once —
+    /// [`Self::search_results_rect`]'s own height in lines, minus the
+    /// border (top + bottom) and title rows `ListView` reserves (see
+    /// that method's doc: a 10-line box shows about 7). Fed to
+    /// [`ResultsList::move_selection`] as `page` so it can scroll a
+    /// moved selection back into view, the same `ensure_visible` rule
+    /// quadraui's own list widgets use internally.
+    fn search_results_page_rows(&self, backend: &dyn Backend) -> usize {
+        let rect = self.search_results_rect(backend);
+        let line = backend.line_height().max(1.0);
+        let total_rows = (rect.height / line).floor();
+        (total_rows - 3.0).max(1.0) as usize
     }
 
     /// Route `event` to the open find panel when it's the panel's:
@@ -9759,6 +9798,50 @@ mod tests {
         assert_eq!(app.cursor().a1(), "D1", "n wraps back round");
         vim_keys(&mut app, &mut b, "N");
         assert_eq!(app.cursor().a1(), "A6", "N reverses n's own direction");
+    }
+
+    /// How many cells in `grid`'s own loaded window carry `SEARCH_TINT`
+    /// — used instead of a fixed `(row, col)` index since the grid
+    /// scrolls/freezes columns around whichever cell the cursor just
+    /// jumped to (`CellGrid::loaded_col_start`'s own doc).
+    fn tinted_cell_count(grid: &CellGrid) -> usize {
+        grid.cells
+            .iter()
+            .flatten()
+            .filter(|c| c.style.bg == Some(SEARCH_TINT))
+            .count()
+    }
+
+    /// `/Tier` tints D1 and A6 (vim's own `'hlsearch'`), but switching
+    /// to a fresh, unrelated sheet with `gt` must not carry that tint
+    /// onto cells there — real vim's `'hlsearch'` never crosses buffers
+    /// either.
+    #[test]
+    fn vim_search_highlight_does_not_carry_over_to_another_sheet() {
+        let (mut app, mut b) = vim_app();
+        vim_search(&mut app, &mut b, '/', "Tier");
+        assert_eq!(app.cursor().a1(), "D1");
+        let grid = app.view().grid.as_ref().unwrap();
+        assert_eq!(
+            tinted_cell_count(grid),
+            2,
+            "both D1 and A6 should be tinted on the sheet the search ran on"
+        );
+
+        app.execute("home.insertSheet", json!({"name": "Data"}))
+            .unwrap();
+        app.refresh(&mut b);
+        assert_eq!(
+            app.active_sheet_index(),
+            1,
+            "inserting a sheet activates it"
+        );
+        let grid = app.view().grid.as_ref().unwrap();
+        assert_eq!(
+            tinted_cell_count(grid),
+            0,
+            "a sheet the search never ran on must not inherit another sheet's tint"
+        );
     }
 
     /// B4's displayed value is a number, not "SUM" — only its formula

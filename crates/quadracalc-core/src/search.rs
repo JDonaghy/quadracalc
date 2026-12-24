@@ -22,6 +22,7 @@
 //! rule, `search::results_list_view` being pure is what lets it be
 //! called from there).
 
+use quadraui::behaviour::scroll::ensure_visible;
 use quadraui::{Decoration, ListItem, ListView, StyledText, WidgetId};
 use quadraui_vim::item_search::{self, ItemMatcher};
 
@@ -105,6 +106,14 @@ pub(crate) struct ResultsList {
     /// `CalcApp::render`'s `&self` doesn't have.
     pub labels: Vec<String>,
     pub selected: usize,
+    /// First visible row (`ListView::scroll_offset`'s own unit) —
+    /// [`Self::move_selection`] keeps it following `selected` with
+    /// [`ensure_visible`], the same scroll-into-view rule every other
+    /// quadraui list/grid controller uses, so a selection moved past the
+    /// results box's own ~7 visible rows (`CalcApp::search_results_rect`
+    /// caps the box at 10 lines including its border and title) scrolls
+    /// into view instead of going stale off-screen.
+    pub scroll: usize,
 }
 
 impl ResultsList {
@@ -113,17 +122,23 @@ impl ResultsList {
             hits,
             labels,
             selected: 0,
+            scroll: 0,
         }
     }
 
     /// Move the selection by `delta` rows, clamped to the list's own
-    /// bounds — no wrapping, same as real vim's quickfix list.
-    pub(crate) fn move_selection(&mut self, delta: isize) {
+    /// bounds — no wrapping, same as real vim's quickfix list — then
+    /// scroll the minimum amount needed to keep the new `selected` row
+    /// inside a `page`-row-tall window (`page` is the results box's own
+    /// visible row count, computed from the live rect at the call site
+    /// since this module stays display-free).
+    pub(crate) fn move_selection(&mut self, delta: isize, page: usize) {
         if self.hits.is_empty() {
             return;
         }
         let max = (self.hits.len() - 1) as isize;
         self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
+        self.scroll = ensure_visible(self.scroll, page, self.selected);
     }
 }
 
@@ -151,7 +166,7 @@ pub(crate) fn results_list_view(results: &ResultsList) -> ListView {
         ))),
         items,
         selected_idx: results.selected,
-        scroll_offset: 0,
+        scroll_offset: results.scroll,
         has_focus: true,
         bordered: true,
         h_scroll: 0,
@@ -249,30 +264,79 @@ mod tests {
             vec![(0, 0), (1, 0), (2, 0)],
             vec!["A1".into(), "A2".into(), "A3".into()],
         );
-        list.move_selection(1);
+        list.move_selection(1, 10);
         assert_eq!(list.selected, 1);
-        list.move_selection(5);
+        list.move_selection(5, 10);
         assert_eq!(list.selected, 2, "should clamp at the last row, not wrap");
-        list.move_selection(-10);
+        list.move_selection(-10, 10);
         assert_eq!(list.selected, 0, "should clamp at the first row, not wrap");
     }
 
     #[test]
     fn results_list_move_selection_on_an_empty_list_is_a_no_op() {
         let mut list = ResultsList::new(Vec::new(), Vec::new());
-        list.move_selection(1);
+        list.move_selection(1, 10);
         assert_eq!(list.selected, 0);
     }
 
     #[test]
+    fn move_selection_scrolls_the_window_when_hits_outnumber_the_page() {
+        // 10 hits, a 7-row page (`search_results_rect`'s own real-world
+        // size: a 10-line box minus its border and title) — selecting
+        // past row 6 must scroll so `selected` stays inside the window,
+        // and selecting back up must scroll back.
+        let hits: Vec<(usize, usize)> = (0..10).map(|r| (r, 0)).collect();
+        let labels: Vec<String> = (0..10).map(|r| format!("A{}", r + 1)).collect();
+        let mut list = ResultsList::new(hits, labels);
+        assert_eq!(list.scroll, 0);
+
+        for _ in 0..6 {
+            list.move_selection(1, 7);
+        }
+        assert_eq!(list.selected, 6);
+        assert_eq!(
+            list.scroll, 0,
+            "row 6 is still inside a 7-row window at offset 0"
+        );
+
+        list.move_selection(1, 7);
+        assert_eq!(list.selected, 7);
+        assert_eq!(
+            list.scroll, 1,
+            "row 7 just fell outside the window, so it must scroll by one"
+        );
+
+        list.move_selection(2, 7);
+        assert_eq!(list.selected, 9);
+        assert_eq!(
+            list.scroll, 3,
+            "the last row pins the window to the list's end"
+        );
+
+        for _ in 0..9 {
+            list.move_selection(-1, 7);
+        }
+        assert_eq!(list.selected, 0);
+        assert_eq!(
+            list.scroll, 0,
+            "scrolling back to the top must scroll the window back too"
+        );
+    }
+
+    #[test]
     fn results_list_view_shows_the_match_count_and_one_item_per_hit() {
-        let list = ResultsList::new(
+        let mut list = ResultsList::new(
             vec![(0, 0), (1, 0)],
             vec!["A1  Total".into(), "A2  9".into()],
         );
+        list.scroll = 1;
         let view = results_list_view(&list);
         assert_eq!(view.items.len(), 2);
         assert_eq!(view.items[0].text.spans[0].text, "A1  Total");
         assert_eq!(view.title.unwrap().spans[0].text, "Search results (2)");
+        assert_eq!(
+            view.scroll_offset, 1,
+            "the view must carry the list's own scroll, not always start at 0"
+        );
     }
 }
