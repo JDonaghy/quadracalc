@@ -430,3 +430,15 @@ fn mac_vim_point_mode_keeps_insert_mode() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::vim_point_mode_keeps_insert_mode(&mut driver);
 }
+
+#[test]
+fn mac_vim_paste_mid_edit_keeps_insert_mode() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_paste_mid_edit_keeps_insert_mode(&mut driver);
+}
+
+#[test]
+fn mac_vim_formula_bar_click_mid_edit_keeps_insert_mode() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_formula_bar_click_mid_edit_keeps_insert_mode(&mut driver);
+}
