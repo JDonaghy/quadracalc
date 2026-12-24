@@ -63,6 +63,7 @@ use crate::param_prompt::{self, ParamPrompt, PromptOutcome};
 use crate::point_mode::{self, PointSession};
 use crate::quit_dialog::{QuitDialog, QuitOutcome};
 use crate::ribbon;
+use crate::search::{self, ResultsList, SearchQuery};
 use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
@@ -90,6 +91,13 @@ const COL_COUNT: usize = 50;
 /// primitive of its own to paint a range border with yet (future
 /// quadraui work).
 const POINT_TINT: Color = Color::rgb(40, 70, 110);
+
+/// `CalcApp::refresh`'s own tint for every cell `self.search_hits`
+/// currently lists — the vim keymap's `/`/`?`/`n`/`N`/`*`/`#` search,
+/// vim's own `'hlsearch'`. A warm, amber tint rather than `POINT_TINT`'s
+/// cool blue, so the two never read as the same kind of highlight on a
+/// cell that happens to be both a search hit and point-mode's target.
+const SEARCH_TINT: Color = Color::rgb(110, 90, 20);
 
 pub struct CalcApp {
     session: Session,
@@ -314,6 +322,17 @@ pub struct CalcApp {
     /// order, recomputed whenever the query, its options or the sheet
     /// change.
     find_hits: Vec<(usize, usize)>,
+    /// The vim keymap's own `/`/`?`/`n`/`N`/`*`/`#` search: every cell
+    /// `VimState::last_search`'s pattern currently matches, recomputed
+    /// each time one of those commands runs (`crate::search::hits`) —
+    /// see that module's own doc for why it's a different matcher from
+    /// `find_hits` above despite the same `(row, col)` shape. Painted
+    /// as `SEARCH_TINT` by `Self::refresh` until the next search
+    /// replaces it; there is no `:nohlsearch` yet to clear it early.
+    search_hits: Vec<(usize, usize)>,
+    /// `:copen`'s results list while it's open — see `crate::search::
+    /// ResultsList` and `Self::handle_search_results_event`.
+    search_results: Option<ResultsList>,
     /// The grid's right-click (or Shift+F10) menu while it's open, and
     /// the box it was placed in.
     context_menu: Option<(ContextMenu, Rect)>,
@@ -637,6 +656,8 @@ impl CalcApp {
             ribbon_focus: None,
             find: None,
             find_hits: Vec::new(),
+            search_hits: Vec::new(),
+            search_results: None,
             context_menu: None,
             context_menu_state: ContextMenuState::default(),
             wheel_carry: (0.0, 0.0),
@@ -2175,6 +2196,12 @@ impl CalcApp {
                 .collect();
         }
         let point_bounds = self.point_mode_bounds();
+        // A `HashSet` rather than `self.search_hits.contains`'s own
+        // linear scan: this runs once per visible cell, every frame
+        // vim's search highlight is live, not just while a search
+        // command itself is running.
+        let search_hits: std::collections::HashSet<(usize, usize)> =
+            self.search_hits.iter().copied().collect();
         let cells: Vec<Vec<Cell>> = layout
             .rows
             .iter()
@@ -2190,6 +2217,8 @@ impl CalcApp {
                             && (left..=right).contains(&c.index)
                         {
                             cell.style.bg = Some(POINT_TINT);
+                        } else if search_hits.contains(&(r.index, c.index)) {
+                            cell.style.bg = Some(SEARCH_TINT);
                         }
                         cell
                     })
@@ -2755,6 +2784,17 @@ impl AppLogic for CalcApp {
         if let Some(buffer) = &self.keymaps_buffer {
             self.render_keymaps_buffer(buffer, &mut layout, backend);
         }
+        // `:copen`'s results list — bottom-anchored over the grid, vim's
+        // own quickfix-window placement. Modal like the palette/pickers
+        // above (`Self::handle_search_results_event`'s matching
+        // short-circuit in `handle`), so it paints last, over all of
+        // them.
+        if let Some(results) = &self.search_results {
+            layout.push(Surface::Widget {
+                rect: self.search_results_rect(backend),
+                widget: Box::new(search::results_list_view(results)),
+            });
+        }
         let menu_bar_rect = Self::menu_bar_rect(backend);
         // `AppMenu::build_menu_bar()` returns the bar's full declarative
         // descriptor — every item, each carrying its *entire* submenu
@@ -2967,6 +3007,11 @@ impl AppLogic for CalcApp {
         // of the buffer that edits it.
         if self.keymaps_buffer.is_some() {
             return self.handle_keymaps_buffer_event(&event, backend);
+        }
+        // `:copen`'s results list is modal the same way — see
+        // `Self::handle_search_results_event`'s own doc.
+        if self.search_results.is_some() {
+            return self.handle_search_results_event(&event, backend);
         }
         // The palette is modal: while it's open, every key goes to it
         // (its own doc: "intercept ALL mouse and keyboard events when
@@ -4547,6 +4592,14 @@ impl CalcApp {
             VimCommand::PlayMacro { register, count } => {
                 self.vim_play_macro(register, count.unwrap_or(1), backend);
             }
+            VimCommand::Search { pattern, forward } => self.vim_search(pattern, forward, backend),
+            VimCommand::SearchNext { reverse, count } => {
+                self.vim_search_next(reverse, count.unwrap_or(1), backend);
+            }
+            VimCommand::SearchWord {
+                whole_word,
+                forward,
+            } => self.vim_search_word(whole_word, forward, backend),
         }
         Reaction::Redraw
     }
@@ -4616,6 +4669,7 @@ impl CalcApp {
             CmdLine::Map(args) => return self.run_map_command(&args, backend),
             CmdLine::Unmap(args) => return self.run_unmap_command(&args, backend),
             CmdLine::Command(id) => return self.run_command_id(&id, backend),
+            CmdLine::Copen => self.open_search_results(),
             CmdLine::Invalid(message) => self.error = Some(message),
             CmdLine::Unknown(text) => return self.open_palette(Some(&text), backend),
         }
@@ -4881,6 +4935,203 @@ impl CalcApp {
             },
             backend,
         );
+    }
+
+    /// Both `sheet.read` snapshots `crate::search::hits` needs — the
+    /// displayed text (`formatted: true`, what `/`'s own "Look in:
+    /// Values" checks) and the typed input (`formulas: true`, a
+    /// formula cell's own source) — read fresh every time a search
+    /// command runs rather than cached, so an edit between two
+    /// searches is picked up, the same trade-off `crate::find`'s own
+    /// `search` already makes for its `edit.find` call.
+    fn search_occupancy(&mut self) -> (Occupancy, Occupancy) {
+        let values = self
+            .execute("sheet.read", json!({ "formatted": true }))
+            .map(|v| Occupancy::from_sheet_read(&v))
+            .unwrap_or_default();
+        let inputs = self
+            .execute("sheet.read", json!({ "formulas": true }))
+            .map(|v| Occupancy::from_sheet_read(&v))
+            .unwrap_or_default();
+        (values, inputs)
+    }
+
+    /// `/pattern<CR>`/`?pattern<CR>`: compile `pattern` with vim's own
+    /// defaults (case-sensitive unless `\c` says otherwise — there is
+    /// no `:set ignorecase`/`:set smartcase` yet), recompute
+    /// `self.search_hits`, and jump to the next (`forward`) or previous
+    /// match strictly past the cursor, wrapping — `crate::find::step`'s
+    /// own semantics, shared with the Ctrl+F panel.
+    fn vim_search(&mut self, pattern: String, forward: bool, backend: &mut dyn Backend) {
+        let query = match SearchQuery::typed(&pattern, false, false) {
+            Ok(query) => query,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        let (values, inputs) = self.search_occupancy();
+        self.search_hits = search::hits(&query, &values, &inputs);
+        match find::step(&self.search_hits, self.grid.cursor, forward) {
+            Some(hit) => self.vim_jump(
+                Location {
+                    sheet: self.active_sheet_name(),
+                    cell: hit,
+                },
+                backend,
+            ),
+            None => self.error = Some(format!("E486: Pattern not found: {pattern}")),
+        }
+    }
+
+    /// `n`/`N`: repeat `VimState::last_search`, `count` times — `n`
+    /// (`reverse: false`) in the direction that search itself ran,
+    /// `N` reversed.
+    fn vim_search_next(&mut self, reverse: bool, count: usize, backend: &mut dyn Backend) {
+        let Some((pattern, last_forward)) = self.vim.last_search.clone() else {
+            self.error = Some("E35: No previous regular expression".into());
+            return;
+        };
+        let query = match SearchQuery::typed(&pattern, false, false) {
+            Ok(query) => query,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        let (values, inputs) = self.search_occupancy();
+        self.search_hits = search::hits(&query, &values, &inputs);
+        let forward = last_forward != reverse;
+        let mut cursor = self.grid.cursor;
+        let mut landed = None;
+        for _ in 0..count.max(1) {
+            match find::step(&self.search_hits, cursor, forward) {
+                Some(hit) => {
+                    cursor = hit;
+                    landed = Some(hit);
+                }
+                None => break,
+            }
+        }
+        match landed {
+            Some(hit) => self.vim_jump(
+                Location {
+                    sheet: self.active_sheet_name(),
+                    cell: hit,
+                },
+                backend,
+            ),
+            None => self.error = Some(format!("E486: Pattern not found: {pattern}")),
+        }
+    }
+
+    /// `*`/`#`/`g*`/`g#`: search for the cursor cell's own displayed
+    /// text, remembering the built pattern as `VimState::last_search`
+    /// so a later `n`/`N` repeats it. An empty cell has no "word" to
+    /// search for, vim's own `E348`.
+    fn vim_search_word(&mut self, whole_word: bool, forward: bool, backend: &mut dyn Backend) {
+        let text = self.cell_text(&self.cursor().a1());
+        if text.trim().is_empty() {
+            self.error = Some("E348: No string under cursor".into());
+            return;
+        }
+        let (query, pattern) = match SearchQuery::for_cell_text(&text, whole_word, false) {
+            Ok(result) => result,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.vim.last_search = Some((pattern.clone(), forward));
+        let (values, inputs) = self.search_occupancy();
+        self.search_hits = search::hits(&query, &values, &inputs);
+        match find::step(&self.search_hits, self.grid.cursor, forward) {
+            Some(hit) => self.vim_jump(
+                Location {
+                    sheet: self.active_sheet_name(),
+                    cell: hit,
+                },
+                backend,
+            ),
+            None => self.error = Some(format!("E486: Pattern not found: {pattern}")),
+        }
+    }
+
+    /// `:copen`/`:lopen`: recompute `VimState::last_search`'s own hits
+    /// and open them as a results list (`Self::handle_search_results_event`
+    /// is where the keys to navigate it live). Errors the same way a
+    /// search with no matches does when there's no previous search at
+    /// all, or this one turns up nothing.
+    fn open_search_results(&mut self) {
+        let Some((pattern, _)) = self.vim.last_search.clone() else {
+            self.error = Some("E35: No previous regular expression".into());
+            return;
+        };
+        let query = match SearchQuery::typed(&pattern, false, false) {
+            Ok(query) => query,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        let (values, inputs) = self.search_occupancy();
+        self.search_hits = search::hits(&query, &values, &inputs);
+        if self.search_hits.is_empty() {
+            self.error = Some(format!("E486: Pattern not found: {pattern}"));
+            return;
+        }
+        let hits = self.search_hits.clone();
+        let labels = hits
+            .iter()
+            .map(|&(row, col)| {
+                let addr = Address::new(row as u32, col as u32);
+                format!("{}  {}", addr.a1(), self.cell_text(&addr.a1()))
+            })
+            .collect();
+        self.search_results = Some(ResultsList::new(hits, labels));
+    }
+
+    /// Every event while `:copen`'s results list is open — modal like
+    /// the `:Keymaps` buffer (`Self::handle_keymaps_buffer_event`'s own
+    /// doc): every key goes to it, nothing else in `handle` runs.
+    /// `j`/`k`/arrows move the selection, Enter jumps the grid there
+    /// and closes the list, Escape/`q` closes it without moving.
+    /// Keyboard-only — see `crate::search::ResultsList`'s own doc.
+    fn handle_search_results_event(
+        &mut self,
+        event: &UiEvent,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        if matches!(event, UiEvent::WindowResized { .. }) {
+            self.refresh(backend);
+            return Reaction::Continue;
+        }
+        let UiEvent::KeyPressed { key, modifiers, .. } = event else {
+            return Reaction::Continue;
+        };
+        let Some(results) = self.search_results.as_mut() else {
+            return Reaction::Continue;
+        };
+        match key {
+            Key::Char('j') | Key::Named(NamedKey::Down) if !modifiers.ctrl && !modifiers.cmd => {
+                results.move_selection(1);
+            }
+            Key::Char('k') | Key::Named(NamedKey::Up) if !modifiers.ctrl && !modifiers.cmd => {
+                results.move_selection(-1);
+            }
+            Key::Named(NamedKey::Enter) => {
+                if let Some(&hit) = results.hits.get(results.selected) {
+                    self.search_results = None;
+                    self.go_to_cell(hit, backend);
+                }
+            }
+            Key::Named(NamedKey::Escape) | Key::Char('q') => {
+                self.search_results = None;
+            }
+            _ => {}
+        }
+        self.refresh(backend);
+        Reaction::Redraw
     }
 
     /// Resolve and apply one motion: build the [`MotionCtx`] it needs
@@ -5948,6 +6199,16 @@ impl CalcApp {
         let bar = self.find.as_ref()?;
         let group = self.grid_rect(backend);
         Some(bar.panel_in(group).anchored_rect(backend, group))
+    }
+
+    /// `:copen`'s results list box: the bottom strip of the grid, up to
+    /// 10 lines tall (real vim's quickfix window default height) or
+    /// half the grid's own, whichever is smaller.
+    fn search_results_rect(&self, backend: &dyn Backend) -> Rect {
+        let grid = self.grid_rect(backend);
+        let line = backend.line_height().max(1.0);
+        let height = (line * 10.0).min(grid.height * 0.5);
+        Rect::new(grid.x, grid.y + grid.height - height, grid.width, height)
     }
 
     /// Route `event` to the open find panel when it's the panel's:
@@ -9286,6 +9547,147 @@ mod tests {
         assert_eq!(app.keymap, Keymap::Vim);
         vim_ex(&mut app, &mut b, "set keymap=excel");
         assert_eq!(app.keymap, Keymap::Excel);
+    }
+
+    /// Type `/`/`?` + `pattern` + Enter, returning Enter's own reaction.
+    fn vim_search(app: &mut CalcApp, b: &mut TuiBackend, prefix: char, pattern: &str) -> Reaction {
+        vim_keys(app, b, &format!("{prefix}{pattern}"));
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            b,
+        )
+    }
+
+    /// `/Hosting` jumps to A2 (`with_sample`'s own unique row label) and
+    /// tints it; `n` with only one match wraps straight back onto it.
+    #[test]
+    fn vim_slash_search_jumps_and_highlights_the_match() {
+        let (mut app, mut b) = vim_app();
+        assert_eq!(app.view().vim_pending, "");
+        vim_keys(&mut app, &mut b, "/Host");
+        assert_eq!(app.view().vim_pending, "/Host");
+        vim_keys(&mut app, &mut b, "ing");
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert_eq!(app.cursor().a1(), "A2");
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.view().vim_pending, "");
+        assert_eq!(app.search_hits, vec![(1, 0)]);
+        vim_keys(&mut app, &mut b, "n");
+        assert_eq!(app.cursor().a1(), "A2", "the only match wraps onto itself");
+    }
+
+    /// `Tier` lives at both A6 and D1 — in reading order D1 (row 0)
+    /// comes before A6 (row 5), so `/Tier` from A1 lands on D1 first,
+    /// `n` steps on to A6 and wraps back, `N` reverses.
+    #[test]
+    fn vim_n_and_shift_n_step_through_multiple_matches() {
+        let (mut app, mut b) = vim_app();
+        vim_search(&mut app, &mut b, '/', "Tier");
+        assert_eq!(app.cursor().a1(), "D1");
+        vim_keys(&mut app, &mut b, "n");
+        assert_eq!(app.cursor().a1(), "A6");
+        vim_keys(&mut app, &mut b, "n");
+        assert_eq!(app.cursor().a1(), "D1", "n wraps back round");
+        vim_keys(&mut app, &mut b, "N");
+        assert_eq!(app.cursor().a1(), "A6", "N reverses n's own direction");
+    }
+
+    /// B4's displayed value is a number, not "SUM" — only its formula
+    /// is, so `/SUM` only finds a hit by also checking
+    /// `sheet.read {"formulas": true}`, not just the formatted value
+    /// `crate::find`'s own Ctrl+F panel would check alone.
+    #[test]
+    fn vim_slash_search_finds_a_match_that_only_lives_in_a_formula() {
+        let (mut app, mut b) = vim_app();
+        vim_search(&mut app, &mut b, '/', "SUM");
+        assert_eq!(app.cursor().a1(), "B4");
+    }
+
+    /// No match at all reports vim's own `E486` and leaves the cursor
+    /// put.
+    #[test]
+    fn vim_slash_search_with_no_match_reports_an_error_and_does_not_move() {
+        let (mut app, mut b) = vim_app();
+        vim_search(&mut app, &mut b, '/', "zzz");
+        assert_eq!(app.cursor().a1(), "A1");
+        assert_eq!(app.error.as_deref(), Some("E486: Pattern not found: zzz"));
+    }
+
+    /// `*` on A6 ("Tier") jumps to D1, the sheet's other "Tier" — word-
+    /// bounded, so it skips over a cell that merely contains "Tier" as
+    /// a substring. `#` from there goes back.
+    #[test]
+    fn vim_star_and_hash_search_the_cursor_cells_own_text() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "A6");
+        assert_eq!(app.cursor().a1(), "A6");
+        vim_keys(&mut app, &mut b, "*");
+        assert_eq!(app.cursor().a1(), "D1");
+        vim_keys(&mut app, &mut b, "#");
+        assert_eq!(app.cursor().a1(), "A6");
+    }
+
+    /// An empty cell has no "word" for `*`/`#` to search for.
+    #[test]
+    fn vim_star_on_an_empty_cell_reports_e348() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "Z99");
+        vim_keys(&mut app, &mut b, "*");
+        assert_eq!(app.error.as_deref(), Some("E348: No string under cursor"));
+    }
+
+    /// `:copen` opens a keyboard-navigable results list of the last
+    /// search's hits; Enter jumps to the selected one and closes it.
+    #[test]
+    fn vim_copen_opens_a_results_list_and_enter_jumps_to_the_selection() {
+        let (mut app, mut b) = vim_app();
+        vim_search(&mut app, &mut b, '/', "Tier");
+        vim_ex(&mut app, &mut b, "copen");
+        let results = app
+            .search_results
+            .as_ref()
+            .expect(":copen should open the list");
+        assert_eq!(results.hits, vec![(0, 3), (5, 0)]);
+        assert!(results.labels[0].starts_with("D1"));
+        vim_keys(&mut app, &mut b, "j");
+        app.handle(
+            UiEvent::KeyPressed {
+                key: Key::Named(NamedKey::Enter),
+                modifiers: Modifiers::default(),
+                repeat: false,
+            },
+            &mut b,
+        );
+        assert!(app.search_results.is_none(), "Enter should close the list");
+        assert_eq!(
+            app.cursor().a1(),
+            "A6",
+            "should have jumped to the row `j` selected"
+        );
+    }
+
+    /// `:copen` with no previous search reports vim's own "no previous
+    /// regular expression" error instead of opening an empty list.
+    #[test]
+    fn vim_copen_with_no_previous_search_reports_an_error() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "copen");
+        assert!(app.search_results.is_none());
+        assert_eq!(
+            app.error.as_deref(),
+            Some("E35: No previous regular expression")
+        );
     }
 
     /// A bare command id runs through `run_command_id` (here

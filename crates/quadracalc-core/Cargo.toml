@@ -18,6 +18,11 @@ quadraui = { workspace = true, features = ["control"] }
 # currency — see the root `Cargo.toml`'s comment on this same dependency
 # for why it has to be named directly. Used by `crate::user_keymaps`.
 quadraui-text = { workspace = true }
+# `item_search`'s vim-regex engine (`ItemMatcher`, `pattern_for_item_text`)
+# — `crate::search`'s own `/`/`?`/`n`/`N`/`*`/`#` matching, over cell
+# values and formulas rather than a text buffer's lines. See the root
+# `Cargo.toml`'s comment on this same dependency.
+quadraui-vim = { workspace = true }
 # The MCP server (stdio or a Unix socket) that exposes `quadraui`'s
 # control channel to an agent — see `quadracalc_core::agent`.
 quadraui-mcp = { workspace = true }

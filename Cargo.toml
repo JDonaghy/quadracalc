@@ -11,18 +11,21 @@ repository = "https://github.com/JDonaghy/quadracalc"
 publish = false
 
 [workspace.dependencies]
-# quadraui is on the published crates.io release now that v0.24.0 has
+# quadraui is on the published crates.io release now that v0.24.1 has
 # shipped (0.23.0's ex-core cell/row address domains, `CellGrid::
 # edit_keymap`, the `:map`/`:unmap` mapping table and `EditorWidget`'s
 # keymap-neutral undo/redo/cut/copy/paste; 0.24.0's `CellGrid::
 # replace_range_bypassing_keymap` and `CellGrid::edit_keymap_mode_label`
 # (quadraui#3613), needed by #131's vim keymap in the cell editor and
 # formula bar, plus quadraui#3661's `native-services` feature — see the
-# `tui` feature comments below for what that moved).
+# `tui` feature comments below for what that moved; 0.24.1 carries no
+# `quadraui` code of its own, just the version bump that let
+# `quadraui-vim` 0.1.2 — issue #136's own `quadraui-vim` dependency
+# below — publish).
 # `quadraui-mcp` is workspace-internal tooling that is `publish = false`
 # forever (see its own Cargo.toml doc comment), so it can never take a
 # `version` requirement and stays pinned by git rev — re-pinned here to
-# the 0.24.0 promotion commit, i.e. the same code as the crates.io release.
+# the 0.24.1 promotion commit, i.e. the same code as the crates.io release.
 # That by itself would leave two distinct `quadraui` packages in the
 # graph (one from crates.io, one pulled in transitively via
 # `quadraui-mcp`'s own `quadraui = { path = "../quadraui" }`), which
@@ -32,7 +35,16 @@ publish = false
 # duplicate `quadraui` entries). Drop the `[patch]` only once
 # `quadraui-mcp` itself is ever published and can take a plain
 # `version` requirement too.
-quadraui = { version = "0.24.0", default-features = false }
+quadraui = { version = "0.24.1", default-features = false }
+# `quadraui-vim`'s per-item search (`item_search`: `ItemMatcher`,
+# `pattern_for_item_text`) is the vim-regex engine issue #136's `/`/`?`/
+# `n`/`N`/`*`/`#` keymap search runs over cell values and formulas —
+# `quadraui#3578`, published in `quadraui-vim` 0.1.2 alongside the
+# 0.24.1 release above. Not `quadraui`'s own dependency the way
+# `quadraui-text` is (see that entry's comment): this crate reaches it
+# directly because `crate::search` is the first thing in this workspace
+# to need it.
+quadraui-vim = { version = "0.1.2" }
 # `quadraui`'s own dependency, pinned to the same requirement it carries
 # (`quadraui-editor`'s `Cargo.toml`): `quadraui::app::quadraui_editor`'s
 # `MappingTable`/`Mapping`/`Rhs`/`Resolution` (issue #140's shared
@@ -52,7 +64,7 @@ quadraui-text = { version = "0.1.0" }
 # so it stays pinned by git rev — see the `quadraui` entry's comment
 # above for why that rev must match the `quadraui` release in use, and
 # for the `[patch]` that keeps them as one package.
-quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "c0b3ace59685e1d796f29cbdc323c01741dd62d7" }
+quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "aecdecc64474219c7538b28b8f90f2032000135c" }
 # GridCraft's engine, used unchanged and pinned by full SHA. Never fork it;
 # upstream any fix to storytold/gridcraft instead. Re-pinned to
 # storytold/gridcraft main as of 2026-12-10 (#117's follow-up to #113's
@@ -66,11 +78,14 @@ anyhow = "1"
 quadracalc-core = { path = "crates/quadracalc-core" }
 
 # `quadraui-mcp` above pulls in `quadraui` from the same git checkout (via
-# its internal `quadraui = { path = "../quadraui" }`). Without this patch
-# Cargo would treat that as a second, distinct `quadraui` package from the
-# crates.io one used directly above, and any boundary passing a `quadraui`
-# type into `quadraui-mcp` would fail to type-check. This collapses both
-# onto the single crates.io `0.24.0` package. `cargo tree -d` should show
-# no duplicate `quadraui` entries.
+# its internal `quadraui = { path = "../quadraui" }`), and transitively
+# `quadraui-vim` the same way if `quadraui`'s own Cargo.toml path-deps on
+# it. Without this patch Cargo would treat either as a second, distinct
+# package from the crates.io ones used directly above, and any boundary
+# passing one of those types into `quadraui-mcp` would fail to type-check.
+# This collapses both onto the single crates.io `0.24.1`/`0.1.2` packages.
+# `cargo tree -d` should show no duplicate `quadraui`/`quadraui-vim`
+# entries.
 [patch."https://github.com/JDonaghy/quadraui"]
-quadraui = { version = "0.24.0" }
+quadraui = { version = "0.24.1" }
+quadraui-vim = { version = "0.1.2" }

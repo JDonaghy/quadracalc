@@ -352,6 +352,31 @@ pub(crate) enum VimCommand {
     /// it opened emptied out without ever hitting Enter: close it
     /// without running an operator.
     ExitVisual,
+    /// `/pattern<CR>`/`?pattern<CR>`: jump to the next (`/`) or previous
+    /// (`?`) match of `pattern`, wrapping around the sheet — vim's own
+    /// `'wrapscan'` default. An empty typed line reuses `VimState::
+    /// last_search`'s own pattern instead of this one (`VimState::
+    /// feed_search_line`'s own doc) — by the time this command exists,
+    /// `pattern` is already whichever of the two that resolved to.
+    Search {
+        pattern: String,
+        forward: bool,
+    },
+    /// `n`/`N`: repeat `VimState::last_search`, `count` times (default
+    /// 1) — `n` in the direction that search itself ran, `N` reversed.
+    SearchNext {
+        reverse: bool,
+        count: Option<usize>,
+    },
+    /// `*`/`#`/`g*`/`g#`: search for the cursor cell's own displayed
+    /// text — vim's own "search the word under the cursor" family,
+    /// here standing in for "word" with "this cell's whole value".
+    /// Word-bounded (`*`/`#`) or not (`g*`/`g#`); forward (`*`/`g*`) or
+    /// backward (`#`/`g#`).
+    SearchWord {
+        whole_word: bool,
+        forward: bool,
+    },
     /// The key was vim's, but only changed pending state (a count digit,
     /// a `g` prefix, command-line typing) or was deliberately swallowed
     /// (an unmapped letter must not start a cell edit in normal mode).
@@ -528,6 +553,16 @@ pub(crate) struct VimState {
     last_find: Option<(char, bool)>,
     /// The `:` command line's text while it's open.
     cmdline: Option<String>,
+    /// `/`/`?`'s own line while it's open — typed the same way
+    /// `cmdline` is, just with no `:` prefix and `Enter` resolving to
+    /// [`VimCommand::Search`] instead of [`VimCommand::Execute`]. The
+    /// `bool` is `/`'s own direction (`true` forward, `false` for `?`).
+    search_line: Option<(bool, String)>,
+    /// The last search run by `/`/`?`/`*`/`#`/`g*`/`g#`/`n`/`N`:
+    /// whichever pattern it ran, and the direction *that* search ran
+    /// in. `n` repeats it in this same direction, `N` reverses it, and
+    /// an empty `/<CR>`/`?<CR>` reuses the pattern (vim's own rules).
+    pub(crate) last_search: Option<(String, bool)>,
     marks: HashMap<char, Location>,
     pub(crate) jumps: JumpList,
     /// `"` + letter, waiting to be consumed by the `d`/`y`/`p`/`P` it
@@ -563,12 +598,16 @@ pub(crate) struct VimState {
 
 impl VimState {
     /// What the status bar shows of the half-typed command: the
-    /// command line (`:B7`), a `recording` note, and/or a register/
-    /// count/pending-prefix combination (`5`, `g`, `3m`, `"ad`). Empty
-    /// when nothing is pending.
+    /// command line (`:B7`), the `/`/`?` search line, a `recording`
+    /// note, and/or a register/count/pending-prefix combination (`5`,
+    /// `g`, `3m`, `"ad`). Empty when nothing is pending.
     pub(crate) fn pending_display(&self) -> String {
         if let Some(line) = &self.cmdline {
             return format!(":{line}");
+        }
+        if let Some((forward, line)) = &self.search_line {
+            let prefix = if *forward { '/' } else { '?' };
+            return format!("{prefix}{line}");
         }
         let mut out = String::new();
         if self.recording.is_some() {
@@ -622,18 +661,20 @@ impl VimState {
         self.recording.is_some()
     }
 
-    /// Whether the `:` command line is open and reading keys. While
-    /// this is true, [`Self::feed`] routes every key straight to
-    /// [`Self::feed_cmdline`] before any of the normal/visual dispatch
+    /// Whether the `:` command line or the `/`/`?` search line is open
+    /// and reading keys. While either is true, [`Self::feed`] routes
+    /// every key straight to [`Self::feed_cmdline`]/[`Self::
+    /// feed_search_line`] before any of the normal/visual dispatch
     /// below it runs — so a caller resolving `MapMode` (`CalcApp::
     /// active_map_mode`) needs this to report [`crate::user_keymaps::
     /// MapMode::Command`] instead of Normal/Visual, the same mode vim
-    /// itself reserves for the command line. Otherwise a normal-mode
-    /// mapping can swallow a key the user is trying to type into the
-    /// ex line (issue #140's review) — including, worst case, every
-    /// key of the very `:unmap` meant to remove that mapping.
+    /// itself reserves for both lines. Otherwise a normal-mode mapping
+    /// can swallow a key the user is trying to type into one of them
+    /// (issue #140's review) — including, worst case, every key of the
+    /// very `:unmap` meant to remove that mapping, or every letter of a
+    /// search pattern that happens to collide with a mapped key.
     pub(crate) fn cmdline_open(&self) -> bool {
-        self.cmdline.is_some()
+        self.cmdline.is_some() || self.search_line.is_some()
     }
 
     /// Whether vim is mid-sequence waiting for more keys before it can
@@ -712,6 +753,9 @@ impl VimState {
         if self.cmdline.is_some() {
             return Some(self.feed_cmdline(key, modifiers));
         }
+        if self.search_line.is_some() {
+            return Some(self.feed_search_line(key, modifiers));
+        }
         // Never claim a Cmd or Alt chord: those belong to the platform
         // (macOS shortcuts, menu mnemonics).
         if modifiers.cmd || modifiers.alt {
@@ -752,6 +796,56 @@ impl VimState {
             Key::Named(NamedKey::Enter) => {
                 let line = self.cmdline.take().unwrap_or_default();
                 return VimCommand::Execute(line);
+            }
+            _ => {}
+        }
+        VimCommand::Pending
+    }
+
+    /// `/`/`?`'s own typing. Unlike [`Self::feed_cmdline`]'s Escape,
+    /// this never touches an open visual selection — `/`/`?` have no
+    /// `:`-style `'<,'>` pre-fill to undo, so cancelling a search just
+    /// closes the line and leaves the grid exactly as it was.
+    fn feed_search_line(&mut self, key: &Key, modifiers: &Modifiers) -> VimCommand {
+        match key {
+            Key::Char(c) if !modifiers.ctrl && !modifiers.cmd => {
+                self.search_line
+                    .as_mut()
+                    .expect("checked by feed")
+                    .1
+                    .push(*c);
+            }
+            Key::Named(NamedKey::Backspace) => {
+                let emptied = self
+                    .search_line
+                    .as_mut()
+                    .expect("checked by feed")
+                    .1
+                    .pop()
+                    .is_none();
+                if emptied {
+                    self.search_line = None;
+                }
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.search_line = None;
+            }
+            Key::Named(NamedKey::Enter) => {
+                let (forward, typed) = self.search_line.take().expect("checked by feed");
+                let pattern = if typed.is_empty() {
+                    self.last_search
+                        .as_ref()
+                        .map(|(pattern, _)| pattern.clone())
+                } else {
+                    Some(typed)
+                };
+                return match pattern {
+                    Some(pattern) => {
+                        self.last_search = Some((pattern.clone(), forward));
+                        VimCommand::Search { pattern, forward }
+                    }
+                    None => VimCommand::Pending,
+                };
             }
             _ => {}
         }
@@ -856,6 +950,14 @@ impl VimState {
                     'T' => VimCommand::PreviousSheet(count.unwrap_or(1)),
                     'd' => VimCommand::GoToPrecedent,
                     'V' => self.toggle_visual(Visual::Block),
+                    '*' => VimCommand::SearchWord {
+                        whole_word: false,
+                        forward: true,
+                    },
+                    '#' => VimCommand::SearchWord {
+                        whole_word: false,
+                        forward: false,
+                    },
                     _ => VimCommand::Pending,
                 };
             }
@@ -1116,6 +1218,44 @@ impl VimState {
                 self.prefix = Prefix::MacroPlay;
                 return VimCommand::Pending;
             }
+            '/' => {
+                self.reset();
+                self.search_line = Some((true, String::new()));
+                return VimCommand::Pending;
+            }
+            '?' => {
+                self.reset();
+                self.search_line = Some((false, String::new()));
+                return VimCommand::Pending;
+            }
+            'n' => {
+                let count = self.take_count();
+                return VimCommand::SearchNext {
+                    reverse: false,
+                    count,
+                };
+            }
+            'N' => {
+                let count = self.take_count();
+                return VimCommand::SearchNext {
+                    reverse: true,
+                    count,
+                };
+            }
+            '*' => {
+                self.reset();
+                return VimCommand::SearchWord {
+                    whole_word: true,
+                    forward: true,
+                };
+            }
+            '#' => {
+                self.reset();
+                return VimCommand::SearchWord {
+                    whole_word: true,
+                    forward: false,
+                };
+            }
             _ => {
                 self.reset();
                 return VimCommand::Pending;
@@ -1188,7 +1328,13 @@ impl Occupancy {
         }
     }
 
-    fn text(&self, row: usize, col: usize) -> &str {
+    /// The text at `(row, col)` — `""` outside the snapshot's own
+    /// bounds, same as an unfilled cell inside them. `pub(crate)`: read
+    /// directly by `crate::search` (both the displayed-value and the
+    /// formula-input snapshots `/`/`?` matches against are this same
+    /// type), not just internally by [`resolve`]'s own data-aware
+    /// motions.
+    pub(crate) fn text_at(&self, row: usize, col: usize) -> &str {
         row.checked_sub(self.top)
             .and_then(|r| self.text.get(r))
             .and_then(|cells| col.checked_sub(self.left).and_then(|c| cells.get(c)))
@@ -1196,7 +1342,7 @@ impl Occupancy {
     }
 
     fn filled(&self, row: usize, col: usize) -> bool {
-        !self.text(row, col).is_empty()
+        !self.text_at(row, col).is_empty()
     }
 
     fn width(&self) -> usize {
@@ -1221,7 +1367,10 @@ impl Occupancy {
     }
 
     /// Every filled cell, in reading order (row by row, left to right).
-    fn filled_cells(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// `pub(crate)`: `crate::search::hits` unions this snapshot's own
+    /// filled cells with the other (`values`'/`inputs`') to build the
+    /// set of cells worth testing a search pattern against at all.
+    pub(crate) fn filled_cells(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.text.iter().enumerate().flat_map(move |(r, cells)| {
             cells
                 .iter()
@@ -1340,7 +1489,7 @@ pub(crate) fn resolve(
         Motion::EdgeRight => edge(data, from, (0, 1), ctx),
         Motion::FindInRow { ch, forward } => {
             let matches = |c: usize| {
-                data.text(row, c)
+                data.text_at(row, c)
                     .chars()
                     .next()
                     .is_some_and(|first| first.to_lowercase().eq(ch.to_lowercase()))
@@ -1540,6 +1689,10 @@ pub(crate) enum CmdLine {
     Unmap(String),
     /// A command id (`:home.insertRows`), run as-is.
     Command(String),
+    /// `:copen`/`:lopen`: open the current `/`/`?`/`n`/`N`/`*`/`#`
+    /// search's matches as a quickfix-style results list
+    /// (`CalcApp::open_search_results`).
+    Copen,
     /// A recognised ex command used wrongly; the text is the error.
     Invalid(String),
     /// Anything else: the omnibar query.
@@ -1582,6 +1735,7 @@ pub(crate) fn parse_cmdline(line: &str) -> CmdLine {
         ("map", args) => CmdLine::Map(args.unwrap_or_default()),
         ("unmap", args) => CmdLine::Unmap(args.unwrap_or_default()),
         ("Keymaps", None) => CmdLine::Command(crate::user_keymaps::KEYMAPS_EDIT.to_string()),
+        ("copen" | "lopen", None) => CmdLine::Copen,
         (
             "wq" | "x" | "xit" | "q" | "quit" | "q!" | "quit!" | "u" | "undo" | "red" | "redo",
             Some(_),
@@ -1802,6 +1956,139 @@ mod tests {
     }
 
     #[test]
+    fn slash_and_question_mark_open_a_search_line_resolved_on_enter() {
+        let mut s = VimState::default();
+        press(&mut s, "/Total");
+        assert_eq!(s.pending_display(), "/Total");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Enter), &Modifiers::default()),
+            Some(VimCommand::Search {
+                pattern: "Total".into(),
+                forward: true,
+            })
+        );
+        assert_eq!(s.pending_display(), "");
+        assert_eq!(s.last_search, Some(("Total".into(), true)));
+
+        press(&mut s, "?nine");
+        assert_eq!(s.pending_display(), "?nine");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Enter), &Modifiers::default()),
+            Some(VimCommand::Search {
+                pattern: "nine".into(),
+                forward: false,
+            })
+        );
+        assert_eq!(s.last_search, Some(("nine".into(), false)));
+    }
+
+    #[test]
+    fn backspacing_a_search_line_to_empty_closes_it_and_escape_cancels_it() {
+        let mut s = VimState::default();
+        press(&mut s, "/x");
+        assert_eq!(s.pending_display(), "/x");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Backspace), &Modifiers::default()),
+            Some(VimCommand::Pending),
+            "the first backspace only empties the typed text"
+        );
+        assert_eq!(s.pending_display(), "/");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Backspace), &Modifiers::default()),
+            Some(VimCommand::Pending)
+        );
+        // A second backspace on an already-empty line closes it (same
+        // "pop on empty closes" rule `:`'s own `feed_cmdline` follows) —
+        // and, unlike `:`'s own Backspace-to-empty, which closes a
+        // pre-filled visual range too, `self.vim.visual` is untouched
+        // here: `/`/`?` have no `'<,'>`-style pre-fill to undo.
+        assert_eq!(s.pending_display(), "");
+
+        press(&mut s, "/y");
+        s.feed(&Key::Named(NamedKey::Escape), &Modifiers::default());
+        assert_eq!(s.pending_display(), "");
+        assert_eq!(s.last_search, None, "cancelling never touches last_search");
+    }
+
+    #[test]
+    fn an_empty_search_line_on_enter_reuses_the_last_pattern() {
+        let mut s = VimState::default();
+        press(&mut s, "/Total");
+        s.feed(&Key::Named(NamedKey::Enter), &Modifiers::default());
+        press(&mut s, "?");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Enter), &Modifiers::default()),
+            Some(VimCommand::Search {
+                pattern: "Total".into(),
+                forward: false,
+            }),
+            "a bare ?<CR> reuses the last pattern, searching in ?'s own direction"
+        );
+    }
+
+    #[test]
+    fn an_empty_search_line_with_no_previous_search_is_pending() {
+        let mut s = VimState::default();
+        press(&mut s, "/");
+        assert_eq!(
+            s.feed(&Key::Named(NamedKey::Enter), &Modifiers::default()),
+            Some(VimCommand::Pending)
+        );
+    }
+
+    #[test]
+    fn n_and_shift_n_repeat_the_last_search_with_a_count() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "n"),
+            VimCommand::SearchNext {
+                reverse: false,
+                count: None,
+            }
+        );
+        assert_eq!(
+            last(&mut s, "3N"),
+            VimCommand::SearchNext {
+                reverse: true,
+                count: Some(3),
+            }
+        );
+    }
+
+    #[test]
+    fn star_and_hash_search_the_cursor_cells_own_text_word_bounded() {
+        let mut s = VimState::default();
+        assert_eq!(
+            last(&mut s, "*"),
+            VimCommand::SearchWord {
+                whole_word: true,
+                forward: true,
+            }
+        );
+        assert_eq!(
+            last(&mut s, "#"),
+            VimCommand::SearchWord {
+                whole_word: true,
+                forward: false,
+            }
+        );
+        assert_eq!(
+            last(&mut s, "g*"),
+            VimCommand::SearchWord {
+                whole_word: false,
+                forward: true,
+            }
+        );
+        assert_eq!(
+            last(&mut s, "g#"),
+            VimCommand::SearchWord {
+                whole_word: false,
+                forward: false,
+            }
+        );
+    }
+
+    #[test]
     fn parse_cmdline_forms() {
         assert_eq!(parse_cmdline(""), CmdLine::Empty);
         assert_eq!(
@@ -1857,6 +2144,8 @@ mod tests {
         ));
         assert!(matches!(parse_cmdline("set number"), CmdLine::Invalid(_)));
         assert!(matches!(parse_cmdline("q now"), CmdLine::Invalid(_)));
+        assert_eq!(parse_cmdline("copen"), CmdLine::Copen);
+        assert_eq!(parse_cmdline("lopen"), CmdLine::Copen);
     }
 
     #[test]
