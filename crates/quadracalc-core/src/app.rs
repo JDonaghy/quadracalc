@@ -602,25 +602,47 @@ impl Mode {
         }
     }
 
-    /// The keys worth knowing in this mode — the status bar's help line,
-    /// longest first: the status bar shows the first that fits. `tui`
-    /// picks the terminal's own palette key (`:`) over the chord every
-    /// backend accepts.
-    fn hints(self, tui: bool) -> &'static [&'static str] {
-        match self {
-            Mode::Ready if tui => &[
+    /// The keys worth knowing in this mode under `keymap` — the status
+    /// bar's help line, longest first: the status bar shows the first
+    /// that fits. `tui` picks the terminal's own palette key (`:`) over
+    /// the chord every backend accepts. Under `Keymap::Vim` the Excel
+    /// chords (`F2`, `Ctrl+F`) are the wrong thing to advertise, so
+    /// Ready/Edit get vim's own lines instead — `is_range` (a
+    /// multi-cell selection, which that keymap's badge reads as VISUAL)
+    /// picks between the NORMAL and VISUAL ones. Find is the same panel
+    /// under either keymap.
+    fn hints(self, keymap: Keymap, is_range: bool, tui: bool) -> &'static [&'static str] {
+        match (keymap, self) {
+            (Keymap::Vim, Mode::Ready) if is_range => &[
+                " hjkl extend · y yank · d delete · c change · Esc cancel · : commands ",
+                " hjkl extend · y yank · d delete · Esc cancel ",
+                " y yank · d delete · Esc cancel ",
+            ],
+            (Keymap::Vim, Mode::Ready) => &[
+                " hjkl move · c edit · v select · dd delete row · u undo · / find · : commands ",
+                " hjkl move · c edit · v select · / find · : commands ",
+                " hjkl move · c edit · : commands ",
+            ],
+            // The cell editor opens in Insert, where `Esc` only steps back
+            // to its own Normal mode (see the `vim_cell_editor_runs_normal_
+            // mode_commands` scenario), so "cancel" would be a lie.
+            (Keymap::Vim, Mode::Edit) => &[
+                " Enter commit · Esc normal mode · Tab next ",
+                " Enter commit · Esc normal ",
+            ],
+            (_, Mode::Ready) if tui => &[
                 " F2 edit · Ctrl+F find · : commands · Alt+H menu · Ctrl+Q quit ",
                 " F2 edit · ^F find · : cmds · ^Q quit ",
             ],
-            Mode::Ready => &[
+            (_, Mode::Ready) => &[
                 " F2 edit · Ctrl+F find · Ctrl+Shift+P commands · Ctrl+Q quit ",
                 " F2 edit · Ctrl+F find · Ctrl+Q quit ",
             ],
-            Mode::Edit => &[
+            (_, Mode::Edit) => &[
                 " Enter commit · Esc cancel · Tab next · Ctrl+A all ",
                 " Enter commit · Esc cancel ",
             ],
-            Mode::Find => &[
+            (_, Mode::Find) => &[
                 " Enter next · Shift+Enter prev · Esc close ",
                 " Enter next · Esc close ",
             ],
@@ -2673,7 +2695,7 @@ impl View {
             |hints: &str| (used + hints.chars().count()) as f32 * char_width.max(1.0) <= rect.width;
         let hints = self
             .mode
-            .hints(self.tui_shaped)
+            .hints(self.keymap, self.selection_is_range, self.tui_shaped)
             .iter()
             .copied()
             .find(|h| fits(h));
@@ -8645,6 +8667,33 @@ mod tests {
             Reaction::Exit,
             "Ctrl+Q should still quit (nothing unsaved) even while the \
              ribbon's own keyboard cursor is parked from a click"
+        );
+    }
+
+    /// Under `Keymap::Vim` the status bar's help line names vim keys,
+    /// never the Excel chords (`F2`, `Ctrl+F`, `Ctrl+Q`); Excel and the
+    /// shared Find panel are unchanged.
+    #[test]
+    fn vim_status_hints_never_advertise_excel_chords() {
+        for is_range in [false, true] {
+            for mode in [Mode::Ready, Mode::Edit] {
+                for tui in [false, true] {
+                    for h in mode.hints(Keymap::Vim, is_range, tui) {
+                        assert!(
+                            !h.contains("F2") && !h.contains("Ctrl+F") && !h.contains("Ctrl+Q"),
+                            "{mode:?} (range {is_range}) hint {h:?} names an Excel chord"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(Mode::Ready.hints(Keymap::Vim, false, false)[0].contains("hjkl move"));
+        assert!(Mode::Ready.hints(Keymap::Vim, true, false)[0].contains("y yank"));
+        // Excel is untouched, and Find is the same panel under both.
+        assert!(Mode::Ready.hints(Keymap::Excel, true, false)[0].contains("F2 edit"));
+        assert_eq!(
+            Mode::Find.hints(Keymap::Vim, false, false),
+            Mode::Find.hints(Keymap::Excel, false, false)
         );
     }
 

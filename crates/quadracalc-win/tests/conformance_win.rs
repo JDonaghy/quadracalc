@@ -352,6 +352,12 @@ fn win_keymap_toggle_swaps_the_status_bar_mode_badge() {
 }
 
 #[test]
+fn win_vim_keymap_status_bar_shows_vim_hints() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_keymap_status_bar_shows_vim_hints(&mut driver);
+}
+
+#[test]
 fn win_vim_counts_and_command_line_goto() {
     let mut app = CalcApp::new();
     app.set_keymap(Keymap::Vim);
