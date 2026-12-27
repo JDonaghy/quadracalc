@@ -2171,6 +2171,29 @@ fn switch_to_vim_keymap<D: ConformanceDriver + DriverInput>(d: &mut D) {
     );
 }
 
+/// The status bar's help line follows the keymap: Excel's `F2 edit`
+/// chords until the vim keymap is switched on, then vim's own keys
+/// (`hjkl move`, `c edit`) in NORMAL, and `Enter commit`/`Esc normal`
+/// once `c` opens a cell edit (INSERT). Needs a blank `CalcApp::new()`
+/// as its fixture.
+pub fn vim_keymap_status_bar_shows_vim_hints<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    assert!(
+        d.screen_has("F2 edit"),
+        "the Excel keymap's help line should name F2"
+    );
+    switch_to_vim_keymap(d);
+    assert!(
+        d.screen_has("hjkl move") && !d.screen_has("F2 edit"),
+        "the vim keymap's NORMAL help line should replace Excel's"
+    );
+    d.type_text("c");
+    assert!(
+        d.screen_has("INSERT") && d.screen_has("Esc normal"),
+        "opening a cell edit should show the INSERT help line"
+    );
+    assert!(!d.screen_has("F2 edit"));
+}
+
 /// Under the vim keymap, `c` opens a cell edit in Insert mode (the
 /// idle grid runs `crate::vim`'s normal mode, so every edit in these
 /// scenarios opens with `c`), typing inserts, `Esc` steps back to
