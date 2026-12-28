@@ -298,6 +298,14 @@ pub(crate) enum VimCommand {
     /// no word/line granularity below "one cell" for `c` to target, so
     /// unlike text vim's `cw`/`cc`/… there is only this one form.
     ChangeCell,
+    /// `i`/`I`/`a`/`A`: open the cursor cell for editing with its
+    /// content kept. `i`/`I` put the caret at the start of the text
+    /// (vim's insert before the first character), `a`/`A` at its end
+    /// (append). A cell has no "current character" to insert before or
+    /// after, so the lower and upper-case forms are the same here.
+    EditCell {
+        at_end: bool,
+    },
     /// `o`: insert one blank row below the cursor row.
     InsertRowBelow,
     /// `O`: insert one blank row above the cursor row.
@@ -1187,6 +1195,15 @@ impl VimState {
             'c' => {
                 self.reset();
                 return VimCommand::ChangeCell;
+            }
+            // Not in a visual selection: there vim's `i`/`a` start text
+            // objects, which a grid has no equivalent of, so they fall
+            // through to the swallow arm below.
+            'i' | 'I' | 'a' | 'A' if self.visual.is_none() => {
+                self.reset();
+                return VimCommand::EditCell {
+                    at_end: matches!(c, 'a' | 'A'),
+                };
             }
             'o' => {
                 self.reset();
@@ -2290,6 +2307,18 @@ mod tests {
             VimCommand::ClearCells { count: Some(3) }
         );
         assert_eq!(last(&mut s, "c"), VimCommand::ChangeCell);
+    }
+
+    /// `i`/`I` open the cell with the caret at its start, `a`/`A` at its
+    /// end; under an open visual selection they stay swallowed.
+    #[test]
+    fn insert_and_append_open_the_cell_for_editing() {
+        let mut s = VimState::default();
+        for (keys, at_end) in [("i", false), ("I", false), ("a", true), ("A", true)] {
+            assert_eq!(last(&mut s, keys), VimCommand::EditCell { at_end });
+        }
+        press(&mut s, "v");
+        assert_eq!(last(&mut s, "i"), VimCommand::Pending);
     }
 
     #[test]

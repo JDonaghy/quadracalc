@@ -358,6 +358,12 @@ fn win_vim_keymap_status_bar_shows_vim_hints() {
 }
 
 #[test]
+fn win_vim_insert_and_append_edit_the_cell_in_place() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::vim_insert_and_append_edit_the_cell_in_place(&mut driver);
+}
+
+#[test]
 fn win_vim_counts_and_command_line_goto() {
     let mut app = CalcApp::new();
     app.set_keymap(Keymap::Vim);
