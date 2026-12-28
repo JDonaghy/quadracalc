@@ -1579,12 +1579,27 @@ impl CalcApp {
         &self.view
     }
 
+    /// Whether the menu bar is the OS's own (macOS `NSMenu`) rather than
+    /// painted in the window: never on a TUI, and only where the backend
+    /// resolves its menu style to Native. Then `menu::native_menus`'s
+    /// reduced set is installed and no row is reserved for it.
+    fn native_menu_bar(backend: &dyn Backend) -> bool {
+        !Self::is_tui_shaped(backend)
+            && backend.effective_menu_style() == quadraui::ResolvedMenuStyle::Native
+    }
+
     /// The menu bar's own rect — the viewport's top row, sized by
     /// `resolve_bar_height` (the same metric `quadraui`'s own
     /// `AppMenu` example uses: a fixed in-canvas height on a pixel
     /// backend, one cell on TUI).
     fn menu_bar_rect(backend: &dyn Backend) -> Rect {
         let vp = backend.viewport();
+        // A native OS menu bar paints outside the window, so it takes no
+        // row of ours — one shared predicate, so layout, the ribbon's
+        // own offset and hit-testing can't disagree.
+        if Self::native_menu_bar(backend) {
+            return Rect::new(0.0, 0.0, vp.width, 0.0);
+        }
         let h = resolve_bar_height(backend.chrome_line_height()).min(vp.height);
         Rect::new(0.0, 0.0, vp.width, h)
     }
@@ -2912,9 +2927,27 @@ impl AppLogic for CalcApp {
         // `AppMenu` itself: an `AppMenu` pushed as a widget would also
         // queue its dropdown as a popup, which the runner skips while
         // the dropdown sits on the modal stack anyway (see below).
+        let menu_bar = if Self::native_menu_bar(backend) {
+            // The OS bar gets only File/Edit/View: the ribbon's own tab
+            // strip already carries Home/Insert/Formulas/Data.
+            let mut bar = self.app_menu.build_menu_bar();
+            let native = menu::native_menus(&self.app_menu.menus);
+            bar.items = native
+                .into_iter()
+                .map(|m| quadraui::MenuBarItem {
+                    id: m.id,
+                    label: m.label,
+                    disabled: m.disabled,
+                    submenu: Some(m.items),
+                })
+                .collect();
+            bar
+        } else {
+            self.app_menu.build_menu_bar()
+        };
         layout.push(Surface::Widget {
             rect: menu_bar_rect,
-            widget: Box::new(self.app_menu.build_menu_bar()),
+            widget: Box::new(menu_bar),
         });
         // The ribbon: a tab-strip `Surface` plus the active tab's own
         // `Toolbar`, docked directly under the menu bar — nothing
@@ -3025,7 +3058,14 @@ impl AppLogic for CalcApp {
         // Painted last, same "topmost overlay" reasoning as the palette
         // above — an open dropdown must sit over the grid/status bar
         // it's anchored above.
-        self.app_menu.render(backend, menu_bar_rect);
+        //
+        // Not on a native bar: `AppMenu::render` installs *its own* full
+        // menu set as the OS bar, which would replace the reduced
+        // `menu::native_menus` bar the `Surface` above just installed
+        // (and a native menu has no painted dropdown to repaint anyway).
+        if !Self::native_menu_bar(backend) {
+            self.app_menu.render(backend, menu_bar_rect);
+        }
     }
 
     fn handle(&mut self, event: UiEvent, backend: &mut dyn Backend) -> Reaction {

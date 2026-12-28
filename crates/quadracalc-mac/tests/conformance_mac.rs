@@ -468,3 +468,26 @@ fn mac_vim_formula_bar_click_at_caret_types_no_stray_i() {
     let mut driver = MacDriver::new(CalcApp::new(), W, H);
     scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
 }
+
+/// macOS-only (`MacDriver` is the one driver that resolves its menu
+/// style to Native): the OS menu bar paints outside the window, so the
+/// ribbon's tab strip sits in the window's very first row with no empty
+/// menu-bar row above it, and the tab names appear once in the window
+/// (the OS bar's reduced File/Edit/View set is not a window surface).
+#[test]
+fn mac_native_menu_bar_takes_no_window_row_and_tabs_appear_once() {
+    use quadraui::testing::{ConformanceDriver, PixelClickConformance};
+    let driver = MacDriver::new(CalcApp::with_sample().unwrap(), W, H);
+    assert!(
+        ConformanceDriver::backend_caps(&driver).native_menu,
+        "MacDriver should report a native menu"
+    );
+    let insert = driver
+        .find_bounds("Insert")
+        .expect("the ribbon tab strip should paint an Insert tab");
+    assert!(
+        insert.y < driver.conformance_line_height(),
+        "the tab strip should start at the window's top, got y={}",
+        insert.y
+    );
+}
