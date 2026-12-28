@@ -181,6 +181,55 @@ pub fn menus_for(
     menus
 }
 
+/// The reduced menu set a native OS menu bar installs (macOS), derived
+/// from the full `menus`: **File**, an **Edit** menu (Undo/Redo plus
+/// Home's Clipboard group, flattened) and **View**. Home, Insert,
+/// Formulas and Data are left to the ribbon, which already shows them as
+/// its own tabs — repeating those names in the OS bar is the duplicate
+/// this exists to remove (Excel for Mac keeps File/Edit/View/… there, not
+/// its ribbon's tabs). Every item keeps its id, so an activation routes
+/// through `CalcApp::run_command_id` exactly as before; the full set
+/// stays in `CalcApp::app_menu` for the palette, ex-commands and the
+/// accessibility tree.
+pub fn native_menus(full: &[MenuDef]) -> Vec<MenuDef> {
+    let mut out = Vec::new();
+    if let Some(file) = full.iter().find(|m| m.id.as_str() == "menu:file") {
+        out.push(file.clone());
+    }
+    if let Some(home) = full.iter().find(|m| m.id.as_str() == "menu:home") {
+        let mut items: Vec<ContextMenuItem> = home
+            .items
+            .iter()
+            .take_while(|item| item.id.is_some())
+            .cloned()
+            .collect();
+        if let Some(clipboard) = home
+            .items
+            .iter()
+            .find(|item| {
+                item.id
+                    .is_some_and(|id| id.as_str() == "menu:home:clipboard")
+            })
+            .and_then(|item| item.submenu.as_ref())
+        {
+            if !items.is_empty() && !clipboard.is_empty() {
+                items.push(separator());
+            }
+            items.extend(clipboard.iter().cloned());
+        }
+        out.push(MenuDef {
+            id: WidgetId::new("menu:edit"),
+            label: "&Edit".to_string(),
+            disabled: false,
+            items,
+        });
+    }
+    if let Some(view) = full.iter().find(|m| m.id.as_str() == "menu:view") {
+        out.push(view.clone());
+    }
+    out
+}
+
 /// One tab's items, catalog order, with a separator between groups.
 fn tab_items(entries: &[Entry], tab: &str) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
@@ -388,6 +437,52 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn native_menus_keep_file_edit_view_and_drop_the_ribbon_tabs() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let full = menus(&session);
+        let native = native_menus(&full);
+        let labels: Vec<&str> = native.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["&File", "&Edit", "&View"]);
+        let edit = &native[1];
+        let ids: Vec<&str> = edit
+            .items
+            .iter()
+            .filter_map(|i| i.id.as_ref().map(|id| id.as_str()))
+            .collect();
+        assert!(
+            ids.contains(&"edit.undo") && ids.contains(&"edit.redo"),
+            "{ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id.contains("paste")),
+            "Edit should carry the Clipboard group's items: {ids:?}"
+        );
+        // Every id in the reduced bar is one the full bar also carries,
+        // so an activation keeps routing the same way.
+        fn collect(items: &[ContextMenuItem], out: &mut Vec<String>) {
+            for item in items {
+                if let Some(id) = &item.id {
+                    out.push(id.as_str().to_string());
+                }
+                if let Some(sub) = &item.submenu {
+                    collect(sub, out);
+                }
+            }
+        }
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for m in &full {
+            collect(&m.items, &mut a);
+        }
+        for m in &native {
+            collect(&m.items, &mut b);
+        }
+        for id in b {
+            assert!(a.contains(&id), "{id} is not in the full menu set");
+        }
     }
 
     #[test]
