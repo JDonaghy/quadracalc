@@ -2194,6 +2194,28 @@ pub fn vim_keymap_status_bar_shows_vim_hints<D: ConformanceDriver + DriverInput>
     assert!(!d.screen_has("F2 edit"));
 }
 
+/// Under the vim keymap `A`/`a` append to the cursor cell's text and
+/// `I`/`i` insert at its start, keeping the content (unlike `c`, which
+/// clears it first). Needs a blank `CalcApp::new()` as its fixture.
+pub fn vim_insert_and_append_edit_the_cell_in_place<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    switch_to_vim_keymap(d);
+    d.type_text("cy");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    d.type_text("k");
+    d.type_text("Az");
+    assert!(
+        d.screen_has("INSERT"),
+        "`A` should open the cell for editing"
+    );
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    d.type_text("kIx");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(
+        d.screen_has("xyz"),
+        "`A` appends and `I` prepends, keeping the cell's content"
+    );
+}
+
 /// Under the vim keymap, `c` opens a cell edit in Insert mode (the
 /// idle grid runs `crate::vim`'s normal mode, so every edit in these
 /// scenarios opens with `c`), typing inserts, `Esc` steps back to

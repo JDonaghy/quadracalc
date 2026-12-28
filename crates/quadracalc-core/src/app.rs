@@ -619,8 +619,8 @@ impl Mode {
                 " y yank · d delete · Esc cancel ",
             ],
             (Keymap::Vim, Mode::Ready) => &[
-                " hjkl move · c edit · v select · dd delete row · u undo · / find · : commands ",
-                " hjkl move · c edit · v select · / find · : commands ",
+                " hjkl move · i/a/c edit · v select · dd delete row · u undo · / find · : commands ",
+                " hjkl move · i/a/c edit · v select · / find · : commands ",
                 " hjkl move · c edit · : commands ",
             ],
             // The cell editor opens in Insert, where `Esc` only steps back
@@ -4692,6 +4692,7 @@ impl CalcApp {
             VimCommand::PasteAfter { register } => self.vim_paste(register, true, backend),
             VimCommand::PasteBefore { register } => self.vim_paste(register, false, backend),
             VimCommand::ChangeCell => self.vim_change_cell(),
+            VimCommand::EditCell { at_end } => self.vim_edit_cell(at_end),
             VimCommand::InsertRowBelow => self.vim_insert_row(true, backend),
             VimCommand::InsertRowAbove => self.vim_insert_row(false, backend),
             VimCommand::Undo => self.vim_undo_redo(true),
@@ -5648,6 +5649,23 @@ impl CalcApp {
         self.start_editing(String::new());
         self.grid.edit_mode = CellEditMode::Enter;
         self.vim_pending_change = true;
+    }
+
+    /// `i`/`I`/`a`/`A`: open the cursor cell for editing with its
+    /// content kept, the caret at the start (`at_end` false) or the end.
+    /// Unlike `c` this clears nothing, and it doesn't feed `.`: replaying
+    /// "the text typed" isn't the same as replaying an insert at a caret
+    /// position, so `.` keeps repeating whichever change came before.
+    fn vim_edit_cell(&mut self, at_end: bool) {
+        let a1 = self.cursor().a1();
+        let text = self.cell_input(&a1);
+        self.start_editing(text);
+        if !at_end && let Some(edit) = self.grid.editing.as_mut() {
+            edit.cursor = 0;
+        }
+        // Like F2: arrows move the caret inside the text rather than
+        // committing the edit.
+        self.grid.edit_mode = CellEditMode::Edit;
     }
 
     /// `o`/`O`: insert one blank row below/above the cursor row, moving
@@ -9211,6 +9229,33 @@ mod tests {
         // the cursor is on A2 here, not A1.
         vim_keys(&mut app, &mut b, "l."); // move to B2, repeat the change
         assert_eq!(app.cell_input("B2"), "Hi");
+    }
+
+    /// `i`/`I` edit the cursor cell with its content kept and the caret
+    /// at the start, `a`/`A` with the caret at the end — nothing is
+    /// cleared, and a visual selection leaves the keys alone.
+    #[test]
+    fn vim_insert_and_append_keep_the_cell_content() {
+        for (keys, want) in [
+            ("iX", "XItem"),
+            ("IX", "XItem"),
+            ("aX", "ItemX"),
+            ("AX", "ItemX"),
+        ] {
+            let (mut app, mut b) = vim_app();
+            assert_eq!(app.cell_input("A1"), "Item");
+            vim_keys(&mut app, &mut b, keys);
+            assert!(app.grid.editing.is_some(), "{keys} should open an edit");
+            app.handle(
+                UiEvent::KeyPressed {
+                    key: Key::Named(NamedKey::Enter),
+                    modifiers: Modifiers::default(),
+                    repeat: false,
+                },
+                &mut b,
+            );
+            assert_eq!(app.cell_input("A1"), want, "after {keys}");
+        }
     }
 
     /// `o`/`O` insert a blank row below/above the cursor row and move
