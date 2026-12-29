@@ -204,16 +204,19 @@ pub struct CalcApp {
     /// Explicit opt-in for Nerd Font icon glyphs (`menu::NERD_FONT_GLYPHS`,
     /// View › Nerd Font Glyphs) — an app setting with no catalog
     /// counterpart, toggled by `run_command_id` the same way `striped` is.
-    /// Starts `false` on every backend, never auto-detected: an
-    /// unconfigured SSH session should be assumed glyph-less, matching
-    /// lazygit's/yazi's own precedent. `Backend::nerd_fonts_enabled`
-    /// defaults `true` on GTK/macOS/Windows (each bundles its own
-    /// fallback-free icon font), but `refresh` drives `Backend::
-    /// set_nerd_fonts` from this field every frame on every backend, so
-    /// this flag — not that backend-level default — is the one thing
-    /// deciding whether any future glyph-resolving widget shows the Nerd
-    /// Font form or its plain-text fallback.
+    /// The resolved value: `refresh` sets it every frame from
+    /// [`Self::nerd_font_override`], else from the backend's shape: on for
+    /// a pixel backend (GTK/macOS/Windows each bundle the codicon font,
+    /// so ribbon icons always paint), off for a terminal, where an
+    /// unconfigured SSH session should be assumed glyph-less (lazygit's
+    /// and yazi's own precedent). `refresh` then drives
+    /// `Backend::set_nerd_fonts` from it on every backend, so this flag,
+    /// not the backend's own default, decides whether any glyph-resolving
+    /// widget shows the glyph or its plain-text fallback.
     nerd_font_glyphs: bool,
+    /// What View › Nerd Font Glyphs last set; `None` until the user
+    /// toggles it, so the backend-shaped default applies.
+    nerd_font_override: Option<bool>,
     /// Whether the ribbon (`crate::ribbon` builds its view tree; nothing
     /// paints it yet) should show expanded, from `menu::RIBBON_VISIBLE`
     /// (View › Ribbon). `None` until the user explicitly toggles it —
@@ -683,6 +686,7 @@ impl CalcApp {
             app_menu_state: AppMenuState::default(),
             striped: true,
             nerd_font_glyphs: false,
+            nerd_font_override: None,
             ribbon_visible: None,
             keymap: Keymap::default(),
             vim: VimState::default(),
@@ -1805,6 +1809,13 @@ impl CalcApp {
         backend.chrome_line_height() <= 1.0
     }
 
+    /// The glyph flag: the user's View › Nerd Font Glyphs choice when
+    /// there is one, else on for a pixel backend (it bundles the codicon
+    /// font) and off for a terminal.
+    fn resolve_nerd_font_glyphs(user_choice: Option<bool>, tui_shaped: bool) -> bool {
+        user_choice.unwrap_or(!tui_shaped)
+    }
+
     /// `Self::default_ribbon_visible`'s own narrow/short cutoff — a
     /// classic 80×24 terminal still shows the ribbon expanded; a
     /// narrower or shorter one (a half-width tmux/`screen -x` pane, a
@@ -2430,6 +2441,8 @@ impl CalcApp {
         // setting every frame — see `nerd_font_glyphs`'s own doc for why
         // this, not the backend's default, is the one source of truth
         // once this field exists.
+        self.nerd_font_glyphs =
+            Self::resolve_nerd_font_glyphs(self.nerd_font_override, Self::is_tui_shaped(backend));
         backend.set_nerd_fonts(self.nerd_font_glyphs);
         let ribbon_visible = self.resolved_ribbon_visible(backend);
         // Re-classify against the engine's current state — e.g. "Undo"
@@ -7083,7 +7096,7 @@ impl CalcApp {
             return Reaction::Redraw;
         }
         if id_str == menu::NERD_FONT_GLYPHS {
-            self.nerd_font_glyphs = !self.nerd_font_glyphs;
+            self.nerd_font_override = Some(!self.nerd_font_glyphs);
             self.refresh(backend);
             return Reaction::Redraw;
         }
@@ -8198,6 +8211,17 @@ mod tests {
     // out of scope here. `!modifiers.ctrl` is kept anyway, both because
     // it's the narrow, correct condition and so a future quadraui fix
     // doesn't silently regress through this guard.
+
+    /// Ribbon icons need the glyph flag: on by default for a pixel
+    /// backend, off by default in a terminal, and the explicit View
+    /// toggle wins either way.
+    #[test]
+    fn nerd_font_glyphs_default_on_for_pixel_backends_and_off_for_tui() {
+        assert!(CalcApp::resolve_nerd_font_glyphs(None, false));
+        assert!(!CalcApp::resolve_nerd_font_glyphs(None, true));
+        assert!(!CalcApp::resolve_nerd_font_glyphs(Some(false), false));
+        assert!(CalcApp::resolve_nerd_font_glyphs(Some(true), true));
+    }
 
     /// View › Nerd Font Glyphs toggles `nerd_font_glyphs` and drives
     /// `Backend::set_nerd_fonts` from it on the very next `refresh` —
