@@ -3081,9 +3081,9 @@ dependencies = [
 
 [[package]]
 name = "quadraui"
-version = "0.25.1"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e661ae6f482445ba514bca71df29c4f036351fc198c002324fc4ee38c8b780c1"
+checksum = "6c0a6ac7e4584a6db47b585e20c7327a670e79513a6b392064b939090384e0c0"
 dependencies = [
  "arboard",
  "block2",
@@ -3128,9 +3128,9 @@ dependencies = [
 
 [[package]]
 name = "quadraui-editor"
-version = "0.1.5"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af1cfb6a9cad12369079aa754d5ffd9109c7850e20ab12cdd91273bf86f8431d"
+checksum = "46b17ac016d25ee6b8788aa7285d054450c5b284234a3ff464469becb25b1053"
 dependencies = [
  "quadraui-edit",
  "quadraui-text",
@@ -3141,7 +3141,7 @@ dependencies = [
 [[package]]
 name = "quadraui-mcp"
 version = "0.1.0"
-source = "git+https://github.com/JDonaghy/quadraui?rev=575b00a92e601457212e374e5f48e8158c6b2c35#575b00a92e601457212e374e5f48e8158c6b2c35"
+source = "git+https://github.com/JDonaghy/quadraui?rev=08d8c0c22f6052483451777c2e9c54a9554571fa#08d8c0c22f6052483451777c2e9c54a9554571fa"
 dependencies = [
  "quadraui",
  "serde_json",
@@ -3149,18 +3149,18 @@ dependencies = [
 
 [[package]]
 name = "quadraui-text"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3633b278c5f64846617d73da78ef4f8452aae0414a4c9c611a9f212b77881d6"
+checksum = "06028128f11557948a0679d0c54083a4481f877e759a3772ce049237627c0233"
 dependencies = [
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "quadraui-vim"
-version = "0.1.3"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22f411e3dfdab0ec06c3a66947098ed6b02992ec942ba9822d9f9911b7835d7e"
+checksum = "50dec08a850326c5445d27f1c21423d76a1c419df20a8581ab4dff546c586ff3"
 dependencies = [
  "fancy-regex 0.11.0",
  "quadraui-text",

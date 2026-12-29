@@ -97,71 +97,55 @@ pub fn ribbon_tabs(session: &Session) -> Vec<RibbonTabView> {
     tabs
 }
 
-/// A ribbon button's icon for a `CATALOG` id, or `None` for every id this
-/// first pass hasn't curated an icon for yet — a ribbon widget falls back
-/// to a text-only button in that case, the same way Excel's own ribbon
-/// never leaves a button glyph-less by drawing an empty box.
+/// The ribbon icons: `(catalog id, codicon name, ASCII fallback)`.
 ///
-/// Resolved through [`Icon::codicon`] wherever quadraui's bundled codicon
-/// table (`quadraui::codicon_names`, audited for ribbon vocabulary by
-/// <https://github.com/JDonaghy/quadraui/issues/3255>) now has a matching
-/// name — `"bold"`, `"italic"`, `"filter"`, `"arrow-up"`/`"arrow-down"`
-/// (the closest upstream icons to sort-ascending/sort-descending, which
-/// have no dedicated codicon of their own), `"clippy"` (closest to a
-/// dedicated paste glyph, which codicon also lacks), `"paintcan"`
-/// (closest to format-painter/paint-brush) and `"percentage"`. `name`
-/// below is always one of that table's real entries — every one is
-/// covered by [`tests::every_mapped_id_is_a_real_catalog_id`], which
-/// calls every entry below and would panic on the first bad name — so
-/// the `Icon::codicon` call can't actually return `None` at runtime;
-/// `expect` documents that invariant instead of threading another
-/// `Option` back out through this already-`Option`-returning function.
+/// Every icon is a name in quadraui's bundled codicon table
+/// (`quadraui::codicon_names`), the one icon font a pixel backend always
+/// has — never a raw codepoint from a wider Nerd Font, which paints as a
+/// blank box on a machine without that font installed. A
+/// command with no fitting codicon (underline, AutoSum, cut, replace, …)
+/// has no row here and stays a text-only button; a bigger icon set is
+/// upstream work (<https://github.com/JDonaghy/quadraui/issues/3930>).
+/// Where codicon has no exact glyph the closest one stands in:
+/// `arrow-up`/`arrow-down` for sort ascending/descending, `clippy` for
+/// paste, `paintcan` for the format painter, `files` for copy.
 ///
-/// Two ids still fall back to a direct Private-Use-Area codepoint from
-/// the wider Nerd Font glyph union (which bundles Font Awesome, Material
-/// Design Icons and Codicon into one patched font, not just quadraui's
-/// own bundled subset): `home.underline`, confirmed by #3255's own audit
-/// to have no codicon at all, and `formulas.autoSum`, which has no
-/// dedicated glyph worth hunting for and instead uses the plain Unicode
-/// `Σ` character as its own "glyph" (basic Unicode, not Nerd-Font PUA —
-/// the one id here that paints identically whichever way
-/// `nerd_font_glyphs` is set).
-///
-/// Every fallback string below is short and distinct from the button's
-/// own `label` — e.g. `"B"` for Bold, not `"Bold"` — never literally
-/// repeating it: [`action_button`] only ever paints *one* of
-/// `icon`/`label` at a time (the icon only when `nerd_font_glyphs` is
-/// set), but a future caller painting both side by side (as
-/// `quadraui::primitives::toolbar::action_text`'s `"{icon} {label}"`
-/// format does) still gets a real two-part button rather than the same
-/// word twice.
+/// Each fallback is short and never the button's own label, so a caller
+/// painting icon and label side by side never prints one word twice.
+/// [`tests::every_icon_names_a_real_catalog_id_and_codicon`] checks every
+/// row.
+const ICONS: &[(&str, &str, &str)] = &[
+    ("home.bold", "bold", "B"),
+    ("home.italic", "italic", "I"),
+    ("home.percent", "percentage", "%"),
+    ("data.filter", "filter", "▽"),
+    ("data.sortAscending", "arrow-up", "▲"),
+    ("data.sortDescending", "arrow-down", "▼"),
+    ("edit.paste", "clippy", "Clip"),
+    ("edit.copy", "files", "Cp"),
+    ("edit.formatPainter", "paintcan", "Paint"),
+    ("edit.find", "search", "?"),
+    ("home.deleteRows", "trash", "Del"),
+    ("home.deleteColumns", "trash", "Del"),
+    ("home.formatAsTable", "table", "▦"),
+    ("insert.table", "table", "▦"),
+    ("insert.chart", "graph", "◢"),
+    ("insert.pivotChart", "pie-chart", "◔"),
+    ("insert.sparkline", "graph-line", "~"),
+    ("insert.link", "link", "@"),
+    ("data.refreshAll", "sync", "↻"),
+    ("data.validation", "check", "✓"),
+    ("formulas.errorChecking", "warning", "!"),
+];
+
+/// A ribbon button's icon for a `CATALOG` id, or `None` for every id
+/// [`ICONS`] has no row for — the button stays text-only.
 pub fn icon_for(id: &str) -> Option<Icon> {
-    enum Source {
-        /// A name in quadraui's bundled codicon table.
-        Codicon(&'static str),
-        /// A direct Nerd-Font-union / plain-Unicode codepoint, for an id
-        /// with no codicon match at all — see this fn's own doc.
-        Glyph(&'static str),
-    }
-    let (source, fallback) = match id {
-        "home.bold" => (Source::Codicon("bold"), "B"),
-        "home.italic" => (Source::Codicon("italic"), "I"),
-        "home.underline" => (Source::Glyph("\u{f0cd}"), "U"),
-        "home.percent" => (Source::Codicon("percentage"), "%"),
-        "data.filter" => (Source::Codicon("filter"), "▽"),
-        "data.sortAscending" => (Source::Codicon("arrow-up"), "▲"),
-        "data.sortDescending" => (Source::Codicon("arrow-down"), "▼"),
-        "edit.paste" => (Source::Codicon("clippy"), "Clip"),
-        "edit.formatPainter" => (Source::Codicon("paintcan"), "Paint"),
-        "formulas.autoSum" => (Source::Glyph("\u{3a3}"), "Σ"),
-        _ => return None,
-    };
-    Some(match source {
-        Source::Codicon(name) => Icon::codicon(name, fallback).unwrap_or_else(|| {
-            panic!("{name:?} should be a real quadraui codicon name (icon_for({id:?}))")
-        }),
-        Source::Glyph(glyph) => Icon::new(glyph, fallback),
-    })
+    let &(_, name, fallback) = ICONS.iter().find(|&&(i, _, _)| i == id)?;
+    Some(
+        Icon::codicon(name, fallback)
+            .unwrap_or_else(|| panic!("{name:?} should be a real quadraui codicon name ({id})")),
+    )
 }
 
 /// [`tab_strip`]'s own [`TabBar::id`] — every curated tab's label (see
@@ -247,7 +231,8 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 /// top-level `Large` action would delegate to too) ever reads
 /// `ButtonSpec::size` at all — every button, `Large` or not, top-level
 /// or grouped, paints the identical single-row `[icon label]` layout on
-/// those three backends today. `ButtonSize`'s own doc undersells this
+/// those three backends today (filed upstream as
+/// <https://github.com/JDonaghy/quadraui/issues/3928>). `ButtonSize`'s own doc undersells this
 /// ("today" reads as TUI-only even for a plain, ungrouped action); this
 /// module still sets `size: Large` regardless; a GTK/macOS/Windows
 /// ribbon gets the exact same look it always has, a real two-row stack
@@ -593,14 +578,11 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
     // literally repeated the label, as the doubled-up text this exact
     // code used to paint ("Paste Paste", "Format Painter Format
     // Painter").
-    let icon = nerd_font_glyphs
-        .then(|| icon_for(entry.id))
-        .flatten()
-        .map(|icon| icon.glyph);
+    let icon = nerd_font_glyphs.then(|| icon_for(entry.id)).flatten();
     ToolbarButton::Action {
         id: WidgetId::new(entry.id),
         label: entry.label.into(),
-        icon,
+        icon: icon.as_ref().map(|icon| icon.glyph.clone()),
         key_hint: None,
         enabled: entry.enabled,
         is_active: false,
@@ -609,6 +591,9 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
             let mut spec = ButtonSpec::new(entry.label);
             spec.size = ButtonSize::Large;
             spec.variant = ButtonVariant::Ghost;
+            // A button with a `spec` paints `spec.icon`, not the
+            // action's own `icon` field above.
+            spec.icon = icon;
             spec
         }),
     }
@@ -828,58 +813,51 @@ mod tests {
         assert_eq!(got, seen);
     }
 
-    /// The exact set of ids [`icon_for`] curates — shared by every test
-    /// below that needs to walk them.
-    const CURATED_ICON_IDS: [&str; 10] = [
-        "home.bold",
-        "home.italic",
-        "home.underline",
-        "home.percent",
-        "data.filter",
-        "data.sortAscending",
-        "data.sortDescending",
-        "edit.paste",
-        "edit.formatPainter",
-        "formulas.autoSum",
-    ];
-
-    /// Every [`icon_for`] mapping is a real `CATALOG` id — a typo here
-    /// would silently map an icon to a button that doesn't exist.
+    /// Every [`ICONS`] row names a real `CATALOG` id and a real codicon
+    /// (so [`icon_for`] can't panic at runtime), with a non-empty glyph
+    /// and a fallback that is short and never the button's own label.
     #[test]
-    fn every_mapped_id_is_a_real_catalog_id() {
-        let catalog_ids: Vec<&str> = CATALOG.iter().map(|&(id, _, _, _)| id).collect();
-        for id in CURATED_ICON_IDS {
-            assert!(catalog_ids.contains(&id), "{id} is not in CATALOG");
-            assert!(
-                icon_for(id).is_some(),
-                "icon_for({id}) should map to an icon"
-            );
-        }
-    }
-
-    /// Every mapped icon carries a non-empty glyph and a non-empty
-    /// `fallback`, and that `fallback` is never the id's own catalog
-    /// label — painting `icon` and `label` side by side would otherwise
-    /// literally repeat the same word twice (the exact "Paste Paste" /
-    /// "Format Painter Format Painter" look this issue's own report
-    /// complained about).
-    #[test]
-    fn every_mapped_icons_fallback_is_short_and_distinct_from_its_label() {
-        for id in CURATED_ICON_IDS {
-            let icon = icon_for(id).unwrap();
-            assert!(!icon.glyph.is_empty(), "{id}'s glyph is empty");
-            assert!(!icon.fallback.is_empty(), "{id}'s fallback is empty");
+    fn every_icon_names_a_real_catalog_id_and_codicon() {
+        for &(id, _, _) in ICONS {
             let label = CATALOG
                 .iter()
                 .find(|&&(catalog_id, _, _, _)| catalog_id == id)
                 .map(|&(_, _, _, label)| label)
                 .unwrap_or_else(|| panic!("{id} is not in CATALOG"));
-            assert_ne!(
-                icon.fallback, label,
-                "{id}'s fallback {:?} repeats its own label verbatim",
-                icon.fallback
-            );
+            let icon = icon_for(id).unwrap_or_else(|| panic!("icon_for({id}) is None"));
+            assert!(!icon.glyph.is_empty(), "{id}'s glyph is empty");
+            assert!(!icon.fallback.is_empty(), "{id}'s fallback is empty");
+            assert_ne!(icon.fallback, label, "{id}'s fallback repeats its label");
         }
+    }
+
+    /// A button with a `spec` paints `spec.icon` on a pixel backend, not
+    /// the action's own `icon`, so the glyph must land in both — and only
+    /// when the glyph flag is on.
+    #[test]
+    fn a_curated_button_carries_its_icon_in_the_spec_only_when_glyphs_are_on() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let entry = tabs
+            .iter()
+            .flat_map(|t| t.groups.iter())
+            .flat_map(|g| g.items.iter())
+            .find(|e| e.id == "home.bold")
+            .unwrap();
+        for (on, want) in [(true, true), (false, false)] {
+            let ToolbarButton::Action { icon, spec, .. } = action_button(entry, on) else {
+                panic!("expected an Action");
+            };
+            assert_eq!(icon.is_some(), want);
+            assert_eq!(spec.unwrap().icon.is_some(), want);
+        }
+    }
+
+    /// The two ids that used to borrow a non-codicon glyph are text-only.
+    #[test]
+    fn underline_and_autosum_have_no_icon() {
+        assert_eq!(icon_for("home.underline"), None);
+        assert_eq!(icon_for("formulas.autoSum"), None);
     }
 
     /// An id this first pass hasn't curated an icon for falls back to

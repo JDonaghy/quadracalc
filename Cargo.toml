@@ -35,7 +35,7 @@ publish = false
 # duplicate `quadraui` entries). Drop the `[patch]` only once
 # `quadraui-mcp` itself is ever published and can take a plain
 # `version` requirement too.
-quadraui = { version = "0.25.1", default-features = false }
+quadraui = { version = "0.26.0", default-features = false }
 # `quadraui-vim`'s per-item search (`item_search`: `ItemMatcher`,
 # `pattern_for_item_text`) is the vim-regex engine issue #136's `/`/`?`/
 # `n`/`N`/`*`/`#` keymap search runs over cell values and formulas —
@@ -44,7 +44,7 @@ quadraui = { version = "0.25.1", default-features = false }
 # `quadraui-text` is (see that entry's comment): this crate reaches it
 # directly because `crate::search` is the first thing in this workspace
 # to need it.
-quadraui-vim = { version = "0.1.3" }
+quadraui-vim = { version = "0.1.4" }
 # `quadraui`'s own dependency, pinned to the same requirement it carries
 # (`quadraui-editor`'s `Cargo.toml`): `quadraui::app::quadraui_editor`'s
 # `MappingTable`/`Mapping`/`Rhs`/`Resolution` (issue #140's shared
@@ -64,7 +64,7 @@ quadraui-text = { version = "0.1.0" }
 # so it stays pinned by git rev — see the `quadraui` entry's comment
 # above for why that rev must match the `quadraui` release in use, and
 # for the `[patch]` that keeps them as one package.
-quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "575b00a92e601457212e374e5f48e8158c6b2c35" }
+quadraui-mcp = { git = "https://github.com/JDonaghy/quadraui", rev = "08d8c0c22f6052483451777c2e9c54a9554571fa" }
 # GridCraft's engine, used unchanged and pinned by full SHA. Never fork it;
 # upstream any fix to storytold/gridcraft instead. Re-pinned to
 # storytold/gridcraft main as of 2026-12-10 (#117's follow-up to #113's
@@ -87,5 +87,5 @@ quadracalc-core = { path = "crates/quadracalc-core" }
 # `cargo tree -d` should show no duplicate `quadraui`/`quadraui-vim`
 # entries.
 [patch."https://github.com/JDonaghy/quadraui"]
-quadraui = { version = "0.25.1" }
-quadraui-vim = { version = "0.1.3" }
+quadraui = { version = "0.26.0" }
+quadraui-vim = { version = "0.1.4" }
