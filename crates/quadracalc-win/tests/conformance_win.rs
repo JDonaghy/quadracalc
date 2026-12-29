@@ -358,6 +358,13 @@ fn win_vim_keymap_status_bar_shows_vim_hints() {
 }
 
 #[test]
+fn win_ribbon_more_button_opens_the_rest_of_a_group() {
+    // Wide enough that Home's Font group clears the toolbar's `Clip` layout.
+    let mut driver = WinDriver::new(CalcApp::new(), 6000, H);
+    scenarios::ribbon_more_button_opens_the_rest_of_a_group(&mut driver);
+}
+
+#[test]
 fn win_vim_insert_and_append_edit_the_cell_in_place() {
     let mut driver = WinDriver::new(CalcApp::new(), W, H);
     scenarios::vim_insert_and_append_edit_the_cell_in_place(&mut driver);

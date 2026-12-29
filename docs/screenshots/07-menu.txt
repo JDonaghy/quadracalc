@@ -1,7 +1,7 @@
  File  Home  Insert  Formulas  Data  View                                                           
  File ┌───────────────────────┐s │ Data │ View │                                                    
-[     │ Undo           Ctrl+Z │ ][      ][                ][      ][           ][                  ]
-[ Past│ Redo  nothing to redo │ ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
+[     │ Undo           Ctrl+Z │ ][      ][                ][      ][        ][           ][        ]
+[ Past│ Redo  nothing to redo │ ][ Copy ][ Format Painter ][ Bold ][ Italic ][ Underline ][Increas…]
  A1   │───────────────────────│                                                                    ]
       │ Clipboard            ▶│   │     D     │    E    │       F        │G │     H      │    I    │
     1 │ Font                 ▶│   │Tier       │Discount │Discounted Total│  │            │         │

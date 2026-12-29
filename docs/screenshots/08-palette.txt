@@ -1,11 +1,11 @@
  File  Home  Insert  Formulas  Data  View                                                           
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
-[       ][               ][     ][      ][                ][      ][           ][                  ]
-[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
+[       ][               ][     ][      ][                ][      ][        ][           ][        ]
+[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Bold ][ Italic ][ Underline ][Increas…]
  A1        fx [Item                                                                                ]
           A    │    B     │   C   │     D     │    E    │       F        │G │     H      │    I    │
     1 Item     │Cost      │       │Tier       │Discount │Discounted Total│  │            │         │
-    2 Hosting  ╭─ Commands  4/306 ───────────────────────────────────────────────[L]╮    │         │
+    2 Hosting  ╭─ Commands  4/308 ───────────────────────────────────────────────[L]╮    │         │
     3 Domains  │> freeze                                                            │    │         │
     4 Total    ├────────────────────────────────────────────────────────────────────┤    │         │
     5          │▶ Freeze Panes                                        View › Window │    │         │

@@ -1,7 +1,7 @@
  File  Home  Insert  Formulas  Data  View                                                           
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
-[       ][               ][     ][      ][                ][      ][           ][                  ]
-[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
+[       ][               ][     ][      ][                ][      ][        ][           ][        ]
+[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Bold ][ Italic ][ Underline ][Increas…]
  A1        fx [Item                                                                                ]
           A    │     D     │    E    │       F        │G │     H      │    I     │   J   │   K   │L│
    10 Month    │  Revenue  │ Growth  │  Over target?  │  │At a glance │          │       │       │ │

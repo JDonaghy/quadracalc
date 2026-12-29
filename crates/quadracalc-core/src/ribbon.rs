@@ -283,9 +283,182 @@ pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
     let buttons = tab
         .groups
         .iter()
+        .filter(|group| !HIDDEN_GROUPS.contains(&(tab.tab, group.group)))
         .map(|group| group_button(tab.tab, group, nerd_font_glyphs))
         .collect();
     Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(buttons)
+}
+
+/// Groups [`toolbar`] leaves off the ribbon strip: `(tab, group)` pairs
+/// whose commands stay in [`ribbon_tabs`] (so the palette and the menus
+/// still list them) but would only take up room on the strip. Home's
+/// Add-ins is the one today: a single "Add-ins" button that opens
+/// nothing this app can run.
+pub const HIDDEN_GROUPS: &[(&str, &str)] = &[("Home", "Add-ins")];
+
+/// Which buttons of a big group stay on the strip: `(tab, group, ids)`,
+/// the ids in the order they're painted. Every other command of the
+/// group goes behind the group's trailing "More" button
+/// ([`more_id`]), in catalog order. A group with no row here shows
+/// every command as a button — right for the many groups of five
+/// commands or fewer.
+///
+/// Chosen to match what Excel's own ribbon shows first. Every id must be
+/// a real catalog entry of that tab and group
+/// ([`tests::every_primary_is_a_catalog_entry_of_its_group`]).
+const PRIMARY: &[(&str, &str, &[&str])] = &[
+    (
+        "Home",
+        "Font",
+        &[
+            "home.bold",
+            "home.italic",
+            "home.underline",
+            "home.increaseFontSize",
+            "home.decreaseFontSize",
+            "home.borders",
+            "home.fillColor",
+            "home.fontColor",
+        ],
+    ),
+    (
+        "Home",
+        "Alignment",
+        &[
+            "home.alignLeft",
+            "home.alignCenter",
+            "home.alignRight",
+            "home.decreaseIndent",
+            "home.increaseIndent",
+            "home.wrapText",
+            "home.mergeCenter",
+        ],
+    ),
+    (
+        "Home",
+        "Styles",
+        &[
+            "home.conditionalFormat",
+            "home.formatAsTable",
+            "home.cellStyle",
+        ],
+    ),
+    (
+        "Home",
+        "Cells",
+        &[
+            "home.insertRows",
+            "home.insertColumns",
+            "home.deleteRows",
+            "home.deleteColumns",
+            "home.formatCells",
+        ],
+    ),
+    (
+        "Home",
+        "Editing",
+        &[
+            "formulas.autoSum",
+            "edit.fillDown",
+            "edit.clearContents",
+            "data.sortAscending",
+            "data.sortDescending",
+            "data.filter",
+            "edit.find",
+            "edit.replace",
+        ],
+    ),
+    (
+        "Formulas",
+        "Function Library",
+        &[
+            "formulas.insertFunction",
+            "formulas.recentlyUsed",
+            "formulas.logical",
+            "formulas.text",
+            "formulas.dateTime",
+            "formulas.lookupReference",
+            "formulas.mathTrig",
+        ],
+    ),
+    (
+        "Formulas",
+        "Formula Auditing",
+        &[
+            "formulas.tracePrecedents",
+            "formulas.traceDependents",
+            "formulas.showFormulas",
+            "formulas.errorChecking",
+        ],
+    ),
+    (
+        "Data",
+        "Sort & Filter",
+        &["data.sortAscending", "data.sortDescending", "data.filter"],
+    ),
+    (
+        "Data",
+        "Data Tools",
+        &[
+            "data.textToColumns",
+            "data.removeDuplicates",
+            "data.validation",
+        ],
+    ),
+    (
+        "View",
+        "Window",
+        &["view.newWindow", "view.freezePanes", "view.split"],
+    ),
+];
+
+/// Prefix of every "More" button's [`WidgetId`]: `ribbon.more:<tab>:<group>`.
+/// It is not a catalog id — [`parse_more_id`] picks it out before a
+/// click or Enter reaches the engine, and it opens the group's overflow
+/// menu instead.
+const MORE_PREFIX: &str = "ribbon.more:";
+
+/// The id of `group`'s "More" button on `tab`.
+pub fn more_id(tab: &str, group: &str) -> String {
+    format!("{MORE_PREFIX}{tab}:{group}")
+}
+
+/// `(tab, group)` when `id` is a "More" button's id ([`more_id`]).
+pub fn parse_more_id(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(MORE_PREFIX)?.split_once(':')
+}
+
+/// Split `group`'s commands into the ones painted as buttons and the
+/// ones behind its "More" button, per [`PRIMARY`]. Primaries come in the
+/// table's order, the rest in catalog order; a group with no [`PRIMARY`]
+/// row has everything as a primary and nothing behind "More".
+fn split_group<'a>(tab: &str, group: &'a RibbonGroupView) -> (Vec<&'a Entry>, Vec<&'a Entry>) {
+    let Some(&(_, _, ids)) = PRIMARY
+        .iter()
+        .find(|&&(t, g, _)| t == tab && g == group.group)
+    else {
+        return (group.items.iter().collect(), Vec::new());
+    };
+    let primaries = ids
+        .iter()
+        .filter_map(|id| group.items.iter().find(|e| e.id == *id))
+        .collect();
+    let rest = group
+        .items
+        .iter()
+        .filter(|e| !ids.contains(&e.id))
+        .collect();
+    (primaries, rest)
+}
+
+/// The commands behind the "More" button of `tab`'s group named `group`
+/// (empty when the group shows everything, or isn't on this tab).
+pub fn more_entries<'a>(tab: &'a RibbonTabView, group: &str) -> Vec<&'a Entry> {
+    tab.groups
+        .iter()
+        .find(|g| g.group == group)
+        .map(|g| split_group(tab.tab, g).1)
+        .unwrap_or_default()
 }
 
 /// One [`ToolbarButton::Group`] for `group` — the per-group half of
@@ -293,22 +466,48 @@ pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
 /// above. `id` namespaces by both `tab` and the group's own name, since
 /// two different tabs can otherwise share a group name (e.g. a future
 /// "Styles" group on more than one tab) and `WidgetId`s are interned
-/// globally, not per-`Toolbar`.
+/// globally, not per-`Toolbar`. A group with commands behind
+/// [`PRIMARY`] ends in a "More" button.
 fn group_button(
     tab: &'static str,
     group: &RibbonGroupView,
     nerd_font_glyphs: bool,
 ) -> ToolbarButton {
+    let (primaries, rest) = split_group(tab, group);
+    let mut items: Vec<ToolbarButton> = primaries
+        .into_iter()
+        .map(|entry| action_button(entry, nerd_font_glyphs))
+        .collect();
+    if !rest.is_empty() {
+        items.push(more_button(tab, group.group));
+    }
     ToolbarButton::Group {
         id: WidgetId::new(format!("quadracalc-ribbon-group:{tab}:{}", group.group)),
-        items: group
-            .items
-            .iter()
-            .map(|entry| action_button(entry, nerd_font_glyphs))
-            .collect(),
+        items,
         exclusive: false,
         label: None,
         caption: Some(group.group.to_string()),
+    }
+}
+
+/// The trailing "More" button of one group: same look as every other
+/// ribbon button, always enabled (the menu it opens greys out what can't
+/// run, with the palette's reasons).
+fn more_button(tab: &str, group: &str) -> ToolbarButton {
+    ToolbarButton::Action {
+        id: WidgetId::new(more_id(tab, group)),
+        label: "More…".into(),
+        icon: None,
+        key_hint: None,
+        enabled: true,
+        is_active: false,
+        tooltip: format!("More {group} commands"),
+        spec: Some({
+            let mut spec = ButtonSpec::new("More…");
+            spec.size = ButtonSize::Large;
+            spec.variant = ButtonVariant::Ghost;
+            spec
+        }),
     }
 }
 
@@ -424,6 +623,107 @@ mod tests {
         let mut s = Session::new();
         s.new_workbook();
         s
+    }
+
+    #[test]
+    fn every_primary_is_a_catalog_entry_of_its_group() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        for &(tab, group, ids) in PRIMARY {
+            let g = tabs
+                .iter()
+                .find(|t| t.tab == tab)
+                .and_then(|t| t.groups.iter().find(|g| g.group == group))
+                .unwrap_or_else(|| panic!("PRIMARY names a missing group {tab}/{group}"));
+            for id in ids {
+                assert!(
+                    g.items.iter().any(|e| e.id == *id),
+                    "{id} is not in {tab}/{group}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_is_a_button_or_behind_more_except_hidden_groups() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        for tab in &tabs {
+            let bar = toolbar(tab, false);
+            for group in &tab.groups {
+                let hidden = HIDDEN_GROUPS.contains(&(tab.tab, group.group));
+                let (primaries, rest) = split_group(tab.tab, group);
+                assert_eq!(
+                    primaries.len() + rest.len(),
+                    group.items.len(),
+                    "{}/{} loses or duplicates a command",
+                    tab.tab,
+                    group.group
+                );
+                let has_more = bar.buttons.iter().any(|b| match b {
+                    ToolbarButton::Group { items, .. } => items.iter().any(|i| {
+                        matches!(i, ToolbarButton::Action { id, .. }
+                            if id.as_str() == more_id(tab.tab, group.group))
+                    }),
+                    _ => false,
+                });
+                assert_eq!(has_more, !rest.is_empty() && !hidden);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ribbon_is_curated_down_to_a_few_buttons_per_group() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        for tab in &tabs {
+            for button in &toolbar(tab, false).buttons {
+                if let ToolbarButton::Group { items, id, .. } = button {
+                    assert!(
+                        items.len() <= 9,
+                        "{} has {} buttons",
+                        id.as_str(),
+                        items.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn home_drops_add_ins_from_the_strip_but_keeps_it_in_the_model() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        assert!(home.groups.iter().any(|g| g.group == "Add-ins"));
+        let captions: Vec<String> = toolbar(home, false)
+            .buttons
+            .iter()
+            .filter_map(|b| match b {
+                ToolbarButton::Group { caption, .. } => caption.clone(),
+                _ => None,
+            })
+            .collect();
+        assert!(!captions.iter().any(|c| c == "Add-ins"));
+        assert!(captions.iter().any(|c| c == "Font"));
+    }
+
+    #[test]
+    fn more_ids_round_trip_and_catalog_ids_are_not_more_ids() {
+        let id = more_id("Data", "Sort & Filter");
+        assert_eq!(parse_more_id(&id), Some(("Data", "Sort & Filter")));
+        assert_eq!(parse_more_id("home.bold"), None);
+    }
+
+    #[test]
+    fn font_more_holds_the_commands_that_are_not_buttons() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        let more: Vec<&str> = more_entries(home, "Font").iter().map(|e| e.id).collect();
+        assert!(more.contains(&"home.strikethrough"));
+        assert!(more.contains(&"home.fontName"));
+        assert!(!more.contains(&"home.bold"));
     }
 
     #[test]
@@ -629,8 +929,13 @@ mod tests {
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let bar = toolbar(home, false);
-        assert_eq!(bar.buttons.len(), home.groups.len());
-        for (button, group) in bar.buttons.iter().zip(home.groups.iter()) {
+        let shown: Vec<_> = home
+            .groups
+            .iter()
+            .filter(|g| !HIDDEN_GROUPS.contains(&("Home", g.group)))
+            .collect();
+        assert_eq!(bar.buttons.len(), shown.len());
+        for (button, group) in bar.buttons.iter().zip(shown) {
             let ToolbarButton::Group {
                 items,
                 caption,
@@ -642,7 +947,12 @@ mod tests {
             };
             assert_eq!(caption.as_deref(), Some(group.group));
             assert!(!exclusive, "a ribbon group is never a radio group");
-            assert_eq!(items.len(), group.items.len());
+            let (primaries, rest) = split_group("Home", group);
+            assert_eq!(
+                items.len(),
+                primaries.len() + usize::from(!rest.is_empty()),
+                "one Action per primary, plus one More when anything is left over"
+            );
             assert!(
                 items
                     .iter()

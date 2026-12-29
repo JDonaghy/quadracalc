@@ -2215,7 +2215,12 @@ impl CalcApp {
                 if !stops.contains(&id) {
                     return Reaction::Continue;
                 }
-                return self.run_command_id(id.as_str(), backend);
+                let anchor = self
+                    .ribbon_rects(backend)
+                    .map_or(Point::new(0.0, 0.0), |(_, bar)| {
+                        Point::new(bar.x, bar.y + bar.height)
+                    });
+                return self.activate_ribbon_button(id, anchor, backend);
             }
             _ => return Reaction::Continue,
         }
@@ -3434,7 +3439,8 @@ impl AppLogic for CalcApp {
                     // Same click-then-keyboard continuity as the
                     // tab-strip arm above.
                     self.ribbon_focus = Some(RibbonFocus::Button(id));
-                    return self.run_command_id(id.as_str(), backend);
+                    let anchor = Point::new(position.x, toolbar_rect.y + toolbar_rect.height);
+                    return self.activate_ribbon_button(id, anchor, backend);
                 }
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -6888,10 +6894,22 @@ impl CalcApp {
     /// Open the context menu with its top-left at `at`, nudged to stay on
     /// screen.
     fn open_context_menu(&mut self, at: Point, backend: &mut dyn Backend) {
+        let items = self.context_menu_items();
+        self.open_context_menu_with(items, at, backend);
+    }
+
+    /// [`Self::open_context_menu`] for any item list — the ribbon's "More"
+    /// buttons open it with their group's leftover commands.
+    fn open_context_menu_with(
+        &mut self,
+        items: Vec<ContextMenuItem>,
+        at: Point,
+        backend: &mut dyn Backend,
+    ) {
         self.app_menu.dismiss(backend);
         let mut menu = ContextMenu {
             id: WidgetId::new("quadracalc-context-menu"),
-            items: self.context_menu_items(),
+            items,
             selected_idx: 0,
             bg: None,
             placement: Default::default(),
@@ -7026,6 +7044,41 @@ impl CalcApp {
             Handled::Event(_) | Handled::Consumed => Reaction::Redraw,
             Handled::Ignored => Reaction::Continue,
         }
+    }
+
+    /// A click or Enter on a ribbon button: a group's "More" button opens
+    /// its leftover commands as a menu at `anchor` (under the ribbon);
+    /// every other button runs its catalog command.
+    fn activate_ribbon_button(
+        &mut self,
+        id: WidgetId,
+        anchor: Point,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        let Some((tab, group)) = ribbon::parse_more_id(id.as_str()) else {
+            return self.run_command_id(id.as_str(), backend);
+        };
+        let items: Vec<ContextMenuItem> = self
+            .view
+            .ribbon_tabs
+            .iter()
+            .find(|t| t.tab == tab)
+            .map(|t| ribbon::more_entries(t, group))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| ContextMenuItem {
+                id: Some(WidgetId::new(e.id)),
+                label: StyledText::plain(e.label),
+                detail: e.disabled_reason.as_deref().map(StyledText::plain),
+                disabled: !e.enabled,
+                ..Default::default()
+            })
+            .collect();
+        if items.is_empty() {
+            return Reaction::Continue;
+        }
+        self.open_context_menu_with(items, anchor, backend);
+        Reaction::Redraw
     }
 
     /// Run one command a menu item, a context-menu item or the palette

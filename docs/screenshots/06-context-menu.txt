@@ -1,7 +1,7 @@
  File  Home  Insert  Formulas  Data  View                                                           
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
-[       ][               ][     ][      ][                ][      ][           ][                  ]
-[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
+[       ][               ][     ][      ][                ][      ][        ][           ][        ]
+[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Bold ][ Italic ][ Underline ][Increas…]
  D15       fx [=B15*C15                                                                            ]
           A    │    B     │   C   │     D     │    E    │       F        │G │     H      │    I    │
     1 Item     │Cost      │       │Tier       │Discount │Discounted Total│  │            │         │

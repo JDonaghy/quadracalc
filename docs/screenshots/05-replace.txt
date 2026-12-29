@@ -1,7 +1,7 @@
  File  Home  Insert  Formulas  Data  View                                                           
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
-[       ][               ][     ][      ][                ][      ][           ][                  ]
-[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Font ][ Font Size ][Increase Font Size]
+[       ][               ][     ][      ][                ][      ][        ][           ][        ]
+[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Bold ][ Italic ][ Underline ][Increas…]
  F11       fx [=IF(D11>=$I$14,"yes","not yet")                                                     ]
           A    │    B     │   C   │     D     │  ┌────────────────────────────────────────────────┐│
     1 Item     │Cost      │       │Tier       │Di│▼ "no"              Aa ab .* Replaced 12 ↑ ↓ ≡ ×││
