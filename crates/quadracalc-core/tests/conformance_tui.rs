@@ -714,3 +714,9 @@ fn tui_vim_formula_bar_click_at_caret_types_no_stray_i() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
 }
+
+#[test]
+fn tui_ribbon_overflow_lists_the_groups_that_do_not_fit() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 100, 20);
+    scenarios::ribbon_overflow_lists_the_groups_that_do_not_fit(&mut driver);
+}

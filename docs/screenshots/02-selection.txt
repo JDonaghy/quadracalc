@@ -1,10 +1,10 @@
  File  Home  Insert  Formulas  Data  View                                                           
  File │ Home │ Insert │ Formulas │ Data │ View │                                                    
-[       ][               ][     ][      ][                ][      ][        ][           ][        ]
-[ Paste ][ Paste Special ][ Cut ][ Copy ][ Format Painter ][ Bold ][ Italic ][ Underline ][Increas…]
+[         │                 │       │        │                  ][ » ]                              
+[  Paste  │  Paste Special  │  Cut  │  Copy  │  Format Painter  ]                                   
+ Clipboard                                                                                          
  D11:D22   fx [=B22*C22                                                                            ]
           A    │    B     │   C   │     D     │    E    │       F        │G │     H      │    I    │
-    1 Item     │Cost      │       │Tier       │Discount │Discounted Total│  │            │         │
     2 Hosting  │ $1,200.50│       │Premium    │   15.00%│       $1,028.08│  │            │         │
     3 Domains  │     $9.00│       │           │         │                │  │            │         │
     4 Total    │ $1,209.50│       │           │         │                │  │            │         │

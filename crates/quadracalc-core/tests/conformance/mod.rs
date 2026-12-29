@@ -2218,6 +2218,38 @@ pub fn ribbon_more_button_opens_the_rest_of_a_group<D: ConformanceDriver + Drive
     );
 }
 
+/// On a window too narrow for the whole Home tab the ribbon sheds its
+/// lowest-priority groups behind a trailing `»`, and clicking it lists
+/// them. Needs a blank `CalcApp::new()` as its fixture, in a window
+/// that fits Clipboard but not every group after it.
+pub fn ribbon_overflow_lists_the_groups_that_do_not_fit<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    assert!(
+        d.screen_has("»"),
+        "a window too narrow for Home should show the ribbon's overflow control"
+    );
+    assert!(
+        !d.screen_has("Editing"),
+        "Editing is shed first, so it is not painted as a group"
+    );
+    d.click_text("»");
+    assert!(
+        d.screen_has("Editing"),
+        "clicking » should list the groups that did not fit"
+    );
+    d.click_text("Editing");
+    assert!(
+        d.screen_has("Fill Down"),
+        "picking a listed group should list its commands"
+    );
+    d.click_text("Fill Down");
+    assert!(
+        !d.screen_has("Fill Down"),
+        "picking a command should run it and close the menu"
+    );
+}
+
 /// Under the vim keymap `A`/`a` append to the cursor cell's text and
 /// `I`/`i` insert at its start, keeping the content (unlike `c`, which
 /// clears it first). Needs a blank `CalcApp::new()` as its fixture.

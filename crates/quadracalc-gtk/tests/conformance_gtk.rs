@@ -480,3 +480,9 @@ fn gtk_vim_formula_bar_click_at_caret_types_no_stray_i() {
     let mut driver = GtkDriver::new(CalcApp::new(), W, H);
     scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
 }
+
+#[test]
+fn gtk_ribbon_overflow_lists_the_groups_that_do_not_fit() {
+    let mut driver = GtkDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_overflow_lists_the_groups_that_do_not_fit(&mut driver);
+}

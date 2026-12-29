@@ -498,3 +498,9 @@ fn mac_native_menu_bar_takes_no_window_row_and_tabs_appear_once() {
         insert.y
     );
 }
+
+#[test]
+fn mac_ribbon_overflow_lists_the_groups_that_do_not_fit() {
+    let mut driver = MacDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_overflow_lists_the_groups_that_do_not_fit(&mut driver);
+}

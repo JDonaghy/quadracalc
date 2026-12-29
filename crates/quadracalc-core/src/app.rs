@@ -1920,6 +1920,24 @@ impl CalcApp {
     /// ("caption + Large child in one group needs 3 rows").
     const RIBBON_TOOLBAR_ROWS: f32 = 3.0;
 
+    /// The toolbar's rows on a pixel backend: one of buttons and one for
+    /// the group captions. quadraui's pixel painter draws every button as
+    /// one row (no icon-over-label stack,
+    /// <https://github.com/JDonaghy/quadraui/issues/3928>), so the third
+    /// row [`Self::RIBBON_TOOLBAR_ROWS`] reserves for stacking would stay
+    /// blank. Raise this back when that lands.
+    const RIBBON_TOOLBAR_ROWS_PIXEL: f32 = 2.0;
+
+    /// Button size for the ribbon: `Large` (stacked icon over label) on a
+    /// terminal, `Normal` (one row) on a pixel backend, which can't stack.
+    fn ribbon_button_size(backend: &dyn Backend) -> quadraui::ButtonSize {
+        if Self::is_tui_shaped(backend) {
+            quadraui::ButtonSize::Large
+        } else {
+            quadraui::ButtonSize::Normal
+        }
+    }
+
     /// [`Self::RIBBON_TOOLBAR_ROWS`]'s own counterpart once the active
     /// tab's `Toolbar` is too wide for even quadraui's `IconOnly` tier
     /// and flattens to `Flat` (see `Self::ribbon_tab_boxes_groups`'s own
@@ -1985,7 +2003,7 @@ impl CalcApp {
     /// budget out from under a toolbar that hasn't been measured yet.
     fn ribbon_toolbar_rows(&self, backend: &dyn Backend) -> f32 {
         if !Self::is_tui_shaped(backend) {
-            return Self::RIBBON_TOOLBAR_ROWS;
+            return Self::RIBBON_TOOLBAR_ROWS_PIXEL;
         }
         let boxes_groups = self
             .resolved_ribbon_active_tab()
@@ -2149,7 +2167,13 @@ impl CalcApp {
                     .view
                     .ribbon_tabs
                     .get(idx)
-                    .map(|tab| ribbon::toolbar(tab, self.nerd_font_glyphs))
+                    .map(|tab| {
+                        ribbon::toolbar_sized(
+                            tab,
+                            self.nerd_font_glyphs,
+                            Self::ribbon_button_size(backend),
+                        )
+                    })
                     .and_then(|bar| ribbon::focus_stops(&bar).first().copied());
                 match first_stop {
                     Some(first) => self.ribbon_focus = Some(RibbonFocus::Button(first)),
@@ -2197,7 +2221,11 @@ impl CalcApp {
         let Some(tab) = self.view.ribbon_tabs.iter().find(|t| t.tab == tab_name) else {
             return Reaction::Continue;
         };
-        let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+        let bar = ribbon::toolbar_sized(
+            tab,
+            self.nerd_font_glyphs,
+            Self::ribbon_button_size(backend),
+        );
         let stops = ribbon::focus_stops(&bar);
         if stops.is_empty() {
             return Reaction::Continue;
@@ -3021,7 +3049,11 @@ impl AppLogic for CalcApp {
             if let Some(tab) =
                 active.and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name))
             {
-                let mut bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+                let mut bar = ribbon::toolbar_sized(
+                    tab,
+                    self.nerd_font_glyphs,
+                    Self::ribbon_button_size(backend),
+                );
                 // Every ribbon button lives nested inside one of this
                 // `Toolbar`'s own `ToolbarButton::Group`s (see
                 // `ribbon::toolbar`'s own doc), which has no
@@ -3466,15 +3498,18 @@ impl AppLogic for CalcApp {
                 return Reaction::Redraw;
             }
             if toolbar_rect.contains(*position) {
+                let mut overflow_items: Vec<ContextMenuItem> = Vec::new();
                 let hit = self.resolved_ribbon_active_tab().and_then(|name| {
                     let tab = self.view.ribbon_tabs.iter().find(|t| t.tab == name)?;
-                    let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+                    let bar = ribbon::toolbar_sized(
+                        tab,
+                        self.nerd_font_glyphs,
+                        Self::ribbon_button_size(backend),
+                    );
                     let local_x = position.x - toolbar_rect.x;
                     let local_y = position.y - toolbar_rect.y;
-                    match backend
-                        .layout_primitive(toolbar_rect, &bar)
-                        .hit_test(local_x, local_y)
-                    {
+                    let primitive_layout = backend.layout_primitive(toolbar_rect, &bar);
+                    match primitive_layout.hit_test(local_x, local_y) {
                         // `ToolbarHit::Button` only ever names a
                         // clickable (enabled) button — never a disabled
                         // one (see that variant's own doc) — whether it
@@ -3485,6 +3520,12 @@ impl AppLogic for CalcApp {
                         // `Toolbar::focused_index`/`hovered_index`
                         // would require.
                         ToolbarHit::Button(id) => Some(id),
+                        // The trailing `»` of `ToolbarOverflow::Menu`:
+                        // the groups the bar had no room for, as a menu.
+                        ToolbarHit::Overflow => {
+                            overflow_items = primitive_layout.layout.overflowed_items();
+                            None
+                        }
                         _ => None,
                     }
                 });
@@ -3494,6 +3535,15 @@ impl AppLogic for CalcApp {
                     self.ribbon_focus = Some(RibbonFocus::Button(id));
                     let anchor = Point::new(position.x, toolbar_rect.y + toolbar_rect.height);
                     return self.activate_ribbon_button(id, anchor, backend);
+                }
+                if !overflow_items.is_empty() {
+                    let anchor = Point::new(position.x, toolbar_rect.y + toolbar_rect.height);
+                    self.open_context_menu_with(
+                        ribbon::overflow_menu(overflow_items),
+                        anchor,
+                        backend,
+                    );
+                    return Reaction::Redraw;
                 }
                 self.refresh(backend);
                 return Reaction::Redraw;
@@ -3529,7 +3579,11 @@ impl AppLogic for CalcApp {
                 .and_then(|name| self.view.ribbon_tabs.iter().find(|t| t.tab == name));
             let changed = match active_tab {
                 Some(tab) if toolbar_rect.contains(*position) => {
-                    let bar = ribbon::toolbar(tab, self.nerd_font_glyphs);
+                    let bar = ribbon::toolbar_sized(
+                        tab,
+                        self.nerd_font_glyphs,
+                        Self::ribbon_button_size(backend),
+                    );
                     let layout = backend.layout_primitive(toolbar_rect, &bar).layout;
                     self.ribbon_hover.update(
                         &layout,
@@ -7082,7 +7136,9 @@ impl CalcApp {
         match handled {
             Handled::Event(ContextMenuEvent::Activated { item }) => {
                 self.context_menu = None;
-                self.run_command_id(item.as_str(), backend)
+                // An overflowed group's own "More…" button is an item here
+                // too, and opens its menu in place of this one.
+                self.activate_ribbon_button(item, Point::new(rect.x, rect.y), backend)
             }
             Handled::Event(ContextMenuEvent::SelectionChanged { idx }) => {
                 if let Some((menu, _)) = &mut self.context_menu {
@@ -7100,23 +7156,35 @@ impl CalcApp {
     }
 
     /// A click or Enter on a ribbon button: a group's "More" button opens
-    /// its leftover commands as a menu at `anchor` (under the ribbon);
-    /// every other button runs its catalog command.
+    /// its leftover commands as a menu at `anchor` (under the ribbon), a
+    /// group picked in the `»` overflow menu opens all of its commands,
+    /// and every other button runs its catalog command.
     fn activate_ribbon_button(
         &mut self,
         id: WidgetId,
         anchor: Point,
         backend: &mut dyn Backend,
     ) -> Reaction {
-        let Some((tab, group)) = ribbon::parse_more_id(id.as_str()) else {
-            return self.run_command_id(id.as_str(), backend);
+        let (tab, group, whole_group) = match (
+            ribbon::parse_more_id(id.as_str()),
+            ribbon::parse_group_id(id.as_str()),
+        ) {
+            (Some((tab, group)), _) => (tab, group, false),
+            (None, Some((tab, group))) => (tab, group, true),
+            (None, None) => return self.run_command_id(id.as_str(), backend),
         };
         let items: Vec<ContextMenuItem> = self
             .view
             .ribbon_tabs
             .iter()
             .find(|t| t.tab == tab)
-            .map(|t| ribbon::more_entries(t, group))
+            .map(|t| {
+                if whole_group {
+                    ribbon::group_entries(t, group)
+                } else {
+                    ribbon::more_entries(t, group)
+                }
+            })
             .unwrap_or_default()
             .into_iter()
             .map(|e| ContextMenuItem {
@@ -8513,11 +8581,10 @@ mod tests {
         let mut app = CalcApp::new();
         // Wider than `wide_backend`'s own 80 columns: Home's own
         // Clipboard and Font groups together put "Bold" well past
-        // column 80, and `Toolbar`'s default `ToolbarOverflow::Clip`
-        // (see that type's own doc) just drops whatever doesn't fit
-        // rather than wrapping it onto a second row.
+        // column 80, and the ribbon's `ToolbarOverflow::Menu` hides
+        // whatever group doesn't fit behind a `»`.
         let mut b = TuiBackend::new();
-        b.begin_frame(Viewport::new(200.0, 24.0, 1.0));
+        b.begin_frame(Viewport::new(300.0, 24.0, 1.0));
         app.setup(&mut b);
         // Home isn't necessarily the ribbon's own default active tab
         // (catalog order, not alphabetical or curated) — pin it

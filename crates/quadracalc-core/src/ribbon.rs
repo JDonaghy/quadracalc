@@ -34,7 +34,8 @@
 
 use gridcraft_engine::Session;
 use quadraui::{
-    ButtonSize, ButtonSpec, ButtonVariant, Icon, TabBar, TabItem, Toolbar, ToolbarButton, WidgetId,
+    ButtonSize, ButtonSpec, ButtonVariant, ContextMenuItem, Icon, TabBar, TabItem, Toolbar,
+    ToolbarButton, ToolbarOverflow, ToolbarOverflowPriorities, WidgetId,
 };
 
 use crate::palette::{self, Entry};
@@ -265,13 +266,100 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 /// already threads this same flag onto `backend.set_nerd_fonts` every
 /// frame).
 pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
+    toolbar_sized(tab, nerd_font_glyphs, ButtonSize::Large)
+}
+
+/// [`toolbar`] with every button at `size`: [`ButtonSize::Large`] on a
+/// terminal, where quadraui stacks icon over label, and
+/// [`ButtonSize::Normal`] on a pixel backend, whose painter has no
+/// stacked layout yet
+/// (<https://github.com/JDonaghy/quadraui/issues/3928>) and paints every
+/// button as one row, `[icon label]`.
+///
+/// The bar asks for [`ToolbarOverflow::Menu`]: a group that doesn't fit
+/// is dropped and replaced by a trailing `»` ([`overflow_priorities`]
+/// says which go first). quadraui's terminal layout honours that today;
+/// its pixel layout may still clip
+/// (<https://github.com/JDonaghy/quadraui/issues/3929>) and picks it up
+/// with no change here once it lands.
+pub fn toolbar_sized(tab: &RibbonTabView, nerd_font_glyphs: bool, size: ButtonSize) -> Toolbar {
     let buttons = tab
         .groups
         .iter()
         .filter(|group| !HIDDEN_GROUPS.contains(&(tab.tab, group.group)))
-        .map(|group| group_button(tab.tab, group, nerd_font_glyphs))
+        .map(|group| group_button(tab.tab, group, nerd_font_glyphs, size))
         .collect();
-    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(buttons)
+    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab)))
+        .with_buttons(buttons)
+        .with_overflow(ToolbarOverflow::Menu)
+        .with_overflow_priorities(overflow_priorities(tab))
+}
+
+/// Which groups [`ToolbarOverflow::Menu`] drops first when `tab` is too
+/// wide: the lowest priority goes first, and a group's priority is its
+/// place in [`DROP_ORDER`]; a group not listed there outranks every one
+/// that is. Home keeps Clipboard and Font to the end.
+pub fn overflow_priorities(tab: &RibbonTabView) -> ToolbarOverflowPriorities {
+    let mut priorities = ToolbarOverflowPriorities::new();
+    let kept = DROP_ORDER.len() as i32 + 1;
+    for group in &tab.groups {
+        let rank = DROP_ORDER
+            .iter()
+            .position(|&(t, g)| t == tab.tab && g == group.group)
+            .map_or(kept, |i| i as i32);
+        priorities = priorities.with(group_id(tab.tab, group.group), rank);
+    }
+    priorities
+}
+
+/// Groups in the order a too-wide tab sheds them (first listed goes
+/// first): Editing, Styles, Number, Cells, then Alignment. Clipboard and
+/// Font are never in the list, so they are the last to go.
+const DROP_ORDER: &[(&str, &str)] = &[
+    ("Home", "Editing"),
+    ("Home", "Styles"),
+    ("Home", "Number"),
+    ("Home", "Cells"),
+    ("Home", "Alignment"),
+];
+
+const GROUP_PREFIX: &str = "quadracalc-ribbon-group:";
+
+fn group_id(tab: &str, group: &str) -> WidgetId {
+    WidgetId::new(format!("{GROUP_PREFIX}{tab}:{group}"))
+}
+
+/// `(tab, group)` when `id` is a ribbon group's own id, as the `»` menu
+/// reports a hidden group.
+pub fn parse_group_id(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(GROUP_PREFIX)?.split_once(':')
+}
+
+/// Every command of `tab`'s group named `group`, in catalog order — what
+/// picking the group in the `»` menu lists.
+pub fn group_entries<'a>(tab: &'a RibbonTabView, group: &str) -> Vec<&'a Entry> {
+    tab.groups
+        .iter()
+        .find(|g| g.group == group)
+        .map(|g| g.items.iter().collect())
+        .unwrap_or_default()
+}
+
+/// The menu a `»` click opens, from `ToolbarLayout::overflowed_items`:
+/// one entry per hidden group, named for it. quadraui reports a hidden
+/// `Group` as a parent item holding a submenu, but painting a submenu
+/// popup is the host's job and this app's menu has none, so the entry
+/// drops its submenu and keeps the group's id instead; picking it opens
+/// the group's own commands ([`parse_group_id`],
+/// `CalcApp::activate_ribbon_button`).
+pub fn overflow_menu(items: Vec<ContextMenuItem>) -> Vec<ContextMenuItem> {
+    items
+        .into_iter()
+        .map(|item| ContextMenuItem {
+            submenu: None,
+            ..item
+        })
+        .collect()
 }
 
 /// Groups [`toolbar`] leaves off the ribbon strip: `(tab, group)` pairs
@@ -457,20 +545,24 @@ fn group_button(
     tab: &'static str,
     group: &RibbonGroupView,
     nerd_font_glyphs: bool,
+    size: ButtonSize,
 ) -> ToolbarButton {
     let (primaries, rest) = split_group(tab, group);
     let mut items: Vec<ToolbarButton> = primaries
         .into_iter()
-        .map(|entry| action_button(entry, nerd_font_glyphs))
+        .map(|entry| action_button(entry, nerd_font_glyphs, size))
         .collect();
     if !rest.is_empty() {
-        items.push(more_button(tab, group.group));
+        items.push(more_button(tab, group.group, size));
     }
     ToolbarButton::Group {
-        id: WidgetId::new(format!("quadracalc-ribbon-group:{tab}:{}", group.group)),
+        id: group_id(tab, group.group),
         items,
         exclusive: false,
-        label: None,
+        // Never painted (the caption is). Read by assistive technology,
+        // and by quadraui as the entry's name when the whole group is
+        // shed into the overflow menu.
+        label: Some(group.group.to_string()),
         caption: Some(group.group.to_string()),
     }
 }
@@ -478,7 +570,7 @@ fn group_button(
 /// The trailing "More" button of one group: same look as every other
 /// ribbon button, always enabled (the menu it opens greys out what can't
 /// run, with the palette's reasons).
-fn more_button(tab: &str, group: &str) -> ToolbarButton {
+fn more_button(tab: &str, group: &str, size: ButtonSize) -> ToolbarButton {
     ToolbarButton::Action {
         id: WidgetId::new(more_id(tab, group)),
         label: "More…".into(),
@@ -489,7 +581,7 @@ fn more_button(tab: &str, group: &str) -> ToolbarButton {
         tooltip: format!("More {group} commands"),
         spec: Some({
             let mut spec = ButtonSpec::new("More…");
-            spec.size = ButtonSize::Large;
+            spec.size = size;
             spec.variant = ButtonVariant::Ghost;
             spec
         }),
@@ -568,7 +660,7 @@ pub fn with_highlighted_action(mut bar: Toolbar, id: Option<WidgetId>) -> Toolba
 /// pick up a solid, accent-filled look `ButtonSpec::new`'s own
 /// `ButtonVariant::Primary` default would otherwise give every one of
 /// them on a pixel backend.
-fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
+fn action_button(entry: &Entry, nerd_font_glyphs: bool, size: ButtonSize) -> ToolbarButton {
     // No icon at all when nerd fonts are off, rather than `icon_for`'s
     // ASCII fallback: that fallback exists for a caller painting icon
     // and label side by side (see `icon_for`'s own doc), but this
@@ -589,7 +681,7 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
         tooltip: entry.disabled_reason.clone().unwrap_or_default(),
         spec: Some({
             let mut spec = ButtonSpec::new(entry.label);
-            spec.size = ButtonSize::Large;
+            spec.size = size;
             spec.variant = ButtonVariant::Ghost;
             // A button with a `spec` paints `spec.icon`, not the
             // action's own `icon` field above.
@@ -603,6 +695,7 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
 mod tests {
     use super::*;
     use gridcraft_engine::catalog::CATALOG;
+    use quadraui::StyledText;
 
     fn session() -> Session {
         let mut s = Session::new();
@@ -691,6 +784,58 @@ mod tests {
             .collect();
         assert!(!captions.iter().any(|c| c == "Add-ins"));
         assert!(captions.iter().any(|c| c == "Font"));
+    }
+
+    #[test]
+    fn overflow_menu_names_each_hidden_group_and_drops_its_submenu() {
+        let group = ContextMenuItem {
+            id: Some(group_id("Home", "Editing")),
+            label: StyledText::plain("Editing"),
+            submenu: Some(vec![ContextMenuItem::default()]),
+            ..Default::default()
+        };
+        let menu = overflow_menu(vec![group]);
+        assert_eq!(menu.len(), 1);
+        assert!(menu[0].submenu.is_none());
+        let id = menu[0].id.as_ref().expect("keeps the group's id").as_str();
+        assert_eq!(parse_group_id(id), Some(("Home", "Editing")));
+        assert_eq!(parse_group_id("home.bold"), None);
+    }
+
+    #[test]
+    fn a_narrow_home_sheds_editing_first_and_never_clipboard_or_font_before_them() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        let p = overflow_priorities(home);
+        let rank = |g: &str| p.get(&group_id("Home", g));
+        for first in ["Editing", "Styles", "Number", "Cells", "Alignment"] {
+            assert!(rank(first) < rank("Font"), "{first} should go before Font");
+            assert!(rank(first) < rank("Clipboard"));
+        }
+        assert!(rank("Editing") < rank("Styles"));
+        assert!(rank("Styles") < rank("Number"));
+        assert!(rank("Number") < rank("Cells"));
+    }
+
+    #[test]
+    fn the_toolbar_asks_for_a_menu_overflow_and_sizes_every_button_as_told() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        let bar = toolbar_sized(home, false, ButtonSize::Normal);
+        assert_eq!(bar.overflow, ToolbarOverflow::Menu);
+        for button in &bar.buttons {
+            let ToolbarButton::Group { items, .. } = button else {
+                panic!("expected a Group");
+            };
+            for item in items {
+                let ToolbarButton::Action { spec, .. } = item else {
+                    panic!("expected an Action");
+                };
+                assert_eq!(spec.as_ref().unwrap().size, ButtonSize::Normal);
+            }
+        }
     }
 
     #[test]
@@ -845,7 +990,9 @@ mod tests {
             .find(|e| e.id == "home.bold")
             .unwrap();
         for (on, want) in [(true, true), (false, false)] {
-            let ToolbarButton::Action { icon, spec, .. } = action_button(entry, on) else {
+            let ToolbarButton::Action { icon, spec, .. } =
+                action_button(entry, on, ButtonSize::Large)
+            else {
                 panic!("expected an Action");
             };
             assert_eq!(icon.is_some(), want);
