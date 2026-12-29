@@ -34,7 +34,8 @@
 
 use gridcraft_engine::Session;
 use quadraui::{
-    ButtonSize, ButtonSpec, ButtonVariant, Icon, TabBar, TabItem, Toolbar, ToolbarButton, WidgetId,
+    ButtonSize, ButtonSpec, ButtonVariant, ContextMenuItem, Icon, TabBar, TabItem, Toolbar,
+    ToolbarButton, ToolbarOverflow, ToolbarOverflowPriorities, WidgetId,
 };
 
 use crate::palette::{self, Entry};
@@ -97,71 +98,55 @@ pub fn ribbon_tabs(session: &Session) -> Vec<RibbonTabView> {
     tabs
 }
 
-/// A ribbon button's icon for a `CATALOG` id, or `None` for every id this
-/// first pass hasn't curated an icon for yet — a ribbon widget falls back
-/// to a text-only button in that case, the same way Excel's own ribbon
-/// never leaves a button glyph-less by drawing an empty box.
+/// The ribbon icons: `(catalog id, codicon name, ASCII fallback)`.
 ///
-/// Resolved through [`Icon::codicon`] wherever quadraui's bundled codicon
-/// table (`quadraui::codicon_names`, audited for ribbon vocabulary by
-/// <https://github.com/JDonaghy/quadraui/issues/3255>) now has a matching
-/// name — `"bold"`, `"italic"`, `"filter"`, `"arrow-up"`/`"arrow-down"`
-/// (the closest upstream icons to sort-ascending/sort-descending, which
-/// have no dedicated codicon of their own), `"clippy"` (closest to a
-/// dedicated paste glyph, which codicon also lacks), `"paintcan"`
-/// (closest to format-painter/paint-brush) and `"percentage"`. `name`
-/// below is always one of that table's real entries — every one is
-/// covered by [`tests::every_mapped_id_is_a_real_catalog_id`], which
-/// calls every entry below and would panic on the first bad name — so
-/// the `Icon::codicon` call can't actually return `None` at runtime;
-/// `expect` documents that invariant instead of threading another
-/// `Option` back out through this already-`Option`-returning function.
+/// Every icon is a name in quadraui's bundled codicon table
+/// (`quadraui::codicon_names`), the one icon font a pixel backend always
+/// has — never a raw codepoint from a wider Nerd Font, which paints as a
+/// blank box on a machine without that font installed. A
+/// command with no fitting codicon (underline, AutoSum, cut, replace, …)
+/// has no row here and stays a text-only button; a bigger icon set is
+/// upstream work (<https://github.com/JDonaghy/quadraui/issues/3930>).
+/// Where codicon has no exact glyph the closest one stands in:
+/// `arrow-up`/`arrow-down` for sort ascending/descending, `clippy` for
+/// paste, `paintcan` for the format painter, `files` for copy.
 ///
-/// Two ids still fall back to a direct Private-Use-Area codepoint from
-/// the wider Nerd Font glyph union (which bundles Font Awesome, Material
-/// Design Icons and Codicon into one patched font, not just quadraui's
-/// own bundled subset): `home.underline`, confirmed by #3255's own audit
-/// to have no codicon at all, and `formulas.autoSum`, which has no
-/// dedicated glyph worth hunting for and instead uses the plain Unicode
-/// `Σ` character as its own "glyph" (basic Unicode, not Nerd-Font PUA —
-/// the one id here that paints identically whichever way
-/// `nerd_font_glyphs` is set).
-///
-/// Every fallback string below is short and distinct from the button's
-/// own `label` — e.g. `"B"` for Bold, not `"Bold"` — never literally
-/// repeating it: [`action_button`] only ever paints *one* of
-/// `icon`/`label` at a time (the icon only when `nerd_font_glyphs` is
-/// set), but a future caller painting both side by side (as
-/// `quadraui::primitives::toolbar::action_text`'s `"{icon} {label}"`
-/// format does) still gets a real two-part button rather than the same
-/// word twice.
+/// Each fallback is short and never the button's own label, so a caller
+/// painting icon and label side by side never prints one word twice.
+/// [`tests::every_icon_names_a_real_catalog_id_and_codicon`] checks every
+/// row.
+const ICONS: &[(&str, &str, &str)] = &[
+    ("home.bold", "bold", "B"),
+    ("home.italic", "italic", "I"),
+    ("home.percent", "percentage", "%"),
+    ("data.filter", "filter", "▽"),
+    ("data.sortAscending", "arrow-up", "▲"),
+    ("data.sortDescending", "arrow-down", "▼"),
+    ("edit.paste", "clippy", "Clip"),
+    ("edit.copy", "files", "Cp"),
+    ("edit.formatPainter", "paintcan", "Paint"),
+    ("edit.find", "search", "?"),
+    ("home.deleteRows", "trash", "Del"),
+    ("home.deleteColumns", "trash", "Del"),
+    ("home.formatAsTable", "table", "▦"),
+    ("insert.table", "table", "▦"),
+    ("insert.chart", "graph", "◢"),
+    ("insert.pivotChart", "pie-chart", "◔"),
+    ("insert.sparkline", "graph-line", "~"),
+    ("insert.link", "link", "@"),
+    ("data.refreshAll", "sync", "↻"),
+    ("data.validation", "check", "✓"),
+    ("formulas.errorChecking", "warning", "!"),
+];
+
+/// A ribbon button's icon for a `CATALOG` id, or `None` for every id
+/// [`ICONS`] has no row for — the button stays text-only.
 pub fn icon_for(id: &str) -> Option<Icon> {
-    enum Source {
-        /// A name in quadraui's bundled codicon table.
-        Codicon(&'static str),
-        /// A direct Nerd-Font-union / plain-Unicode codepoint, for an id
-        /// with no codicon match at all — see this fn's own doc.
-        Glyph(&'static str),
-    }
-    let (source, fallback) = match id {
-        "home.bold" => (Source::Codicon("bold"), "B"),
-        "home.italic" => (Source::Codicon("italic"), "I"),
-        "home.underline" => (Source::Glyph("\u{f0cd}"), "U"),
-        "home.percent" => (Source::Codicon("percentage"), "%"),
-        "data.filter" => (Source::Codicon("filter"), "▽"),
-        "data.sortAscending" => (Source::Codicon("arrow-up"), "▲"),
-        "data.sortDescending" => (Source::Codicon("arrow-down"), "▼"),
-        "edit.paste" => (Source::Codicon("clippy"), "Clip"),
-        "edit.formatPainter" => (Source::Codicon("paintcan"), "Paint"),
-        "formulas.autoSum" => (Source::Glyph("\u{3a3}"), "Σ"),
-        _ => return None,
-    };
-    Some(match source {
-        Source::Codicon(name) => Icon::codicon(name, fallback).unwrap_or_else(|| {
-            panic!("{name:?} should be a real quadraui codicon name (icon_for({id:?}))")
-        }),
-        Source::Glyph(glyph) => Icon::new(glyph, fallback),
-    })
+    let &(_, name, fallback) = ICONS.iter().find(|&&(i, _, _)| i == id)?;
+    Some(
+        Icon::codicon(name, fallback)
+            .unwrap_or_else(|| panic!("{name:?} should be a real quadraui codicon name ({id})")),
+    )
 }
 
 /// [`tab_strip`]'s own [`TabBar::id`] — every curated tab's label (see
@@ -247,7 +232,8 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 /// top-level `Large` action would delegate to too) ever reads
 /// `ButtonSpec::size` at all — every button, `Large` or not, top-level
 /// or grouped, paints the identical single-row `[icon label]` layout on
-/// those three backends today. `ButtonSize`'s own doc undersells this
+/// those three backends today (filed upstream as
+/// <https://github.com/JDonaghy/quadraui/issues/3928>). `ButtonSize`'s own doc undersells this
 /// ("today" reads as TUI-only even for a plain, ungrouped action); this
 /// module still sets `size: Large` regardless; a GTK/macOS/Windows
 /// ribbon gets the exact same look it always has, a real two-row stack
@@ -280,12 +266,272 @@ pub fn tab_strip(tabs: &[RibbonTabView], active: &str) -> TabBar {
 /// already threads this same flag onto `backend.set_nerd_fonts` every
 /// frame).
 pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
+    toolbar_sized(tab, nerd_font_glyphs, ButtonSize::Large)
+}
+
+/// [`toolbar`] with every button at `size`: [`ButtonSize::Large`] on a
+/// terminal, where quadraui stacks icon over label, and
+/// [`ButtonSize::Normal`] on a pixel backend, whose painter has no
+/// stacked layout yet
+/// (<https://github.com/JDonaghy/quadraui/issues/3928>) and paints every
+/// button as one row, `[icon label]`.
+///
+/// The bar asks for [`ToolbarOverflow::Menu`]: a group that doesn't fit
+/// is dropped and replaced by a trailing `»` ([`overflow_priorities`]
+/// says which go first). quadraui's terminal layout honours that today;
+/// its pixel layout may still clip
+/// (<https://github.com/JDonaghy/quadraui/issues/3929>) and picks it up
+/// with no change here once it lands.
+pub fn toolbar_sized(tab: &RibbonTabView, nerd_font_glyphs: bool, size: ButtonSize) -> Toolbar {
     let buttons = tab
         .groups
         .iter()
-        .map(|group| group_button(tab.tab, group, nerd_font_glyphs))
+        .filter(|group| !HIDDEN_GROUPS.contains(&(tab.tab, group.group)))
+        .map(|group| group_button(tab.tab, group, nerd_font_glyphs, size))
         .collect();
-    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab))).with_buttons(buttons)
+    Toolbar::new(WidgetId::new(format!("quadracalc-ribbon:{}", tab.tab)))
+        .with_buttons(buttons)
+        .with_overflow(ToolbarOverflow::Menu)
+        .with_overflow_priorities(overflow_priorities(tab))
+}
+
+/// Which groups [`ToolbarOverflow::Menu`] drops first when `tab` is too
+/// wide: the lowest priority goes first, and a group's priority is its
+/// place in [`DROP_ORDER`]; a group not listed there outranks every one
+/// that is. Home keeps Clipboard and Font to the end.
+pub fn overflow_priorities(tab: &RibbonTabView) -> ToolbarOverflowPriorities {
+    let mut priorities = ToolbarOverflowPriorities::new();
+    let kept = DROP_ORDER.len() as i32 + 1;
+    for group in &tab.groups {
+        let rank = DROP_ORDER
+            .iter()
+            .position(|&(t, g)| t == tab.tab && g == group.group)
+            .map_or(kept, |i| i as i32);
+        priorities = priorities.with(group_id(tab.tab, group.group), rank);
+    }
+    priorities
+}
+
+/// Groups in the order a too-wide tab sheds them (first listed goes
+/// first): Editing, Styles, Number, Cells, then Alignment. Clipboard and
+/// Font are never in the list, so they are the last to go.
+const DROP_ORDER: &[(&str, &str)] = &[
+    ("Home", "Editing"),
+    ("Home", "Styles"),
+    ("Home", "Number"),
+    ("Home", "Cells"),
+    ("Home", "Alignment"),
+];
+
+const GROUP_PREFIX: &str = "quadracalc-ribbon-group:";
+
+fn group_id(tab: &str, group: &str) -> WidgetId {
+    WidgetId::new(format!("{GROUP_PREFIX}{tab}:{group}"))
+}
+
+/// `(tab, group)` when `id` is a ribbon group's own id, as the `»` menu
+/// reports a hidden group.
+pub fn parse_group_id(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(GROUP_PREFIX)?.split_once(':')
+}
+
+/// Every command of `tab`'s group named `group`, in catalog order — what
+/// picking the group in the `»` menu lists.
+pub fn group_entries<'a>(tab: &'a RibbonTabView, group: &str) -> Vec<&'a Entry> {
+    tab.groups
+        .iter()
+        .find(|g| g.group == group)
+        .map(|g| g.items.iter().collect())
+        .unwrap_or_default()
+}
+
+/// The menu a `»` click opens, from `ToolbarLayout::overflowed_items`:
+/// one entry per hidden group, named for it. quadraui reports a hidden
+/// `Group` as a parent item holding a submenu, but painting a submenu
+/// popup is the host's job and this app's menu has none, so the entry
+/// drops its submenu and keeps the group's id instead; picking it opens
+/// the group's own commands ([`parse_group_id`],
+/// `CalcApp::activate_ribbon_button`).
+pub fn overflow_menu(items: Vec<ContextMenuItem>) -> Vec<ContextMenuItem> {
+    items
+        .into_iter()
+        .map(|item| ContextMenuItem {
+            submenu: None,
+            ..item
+        })
+        .collect()
+}
+
+/// Groups [`toolbar`] leaves off the ribbon strip: `(tab, group)` pairs
+/// whose commands stay in [`ribbon_tabs`] (so the palette and the menus
+/// still list them) but would only take up room on the strip. Home's
+/// Add-ins is the one today: a single "Add-ins" button that opens
+/// nothing this app can run.
+pub const HIDDEN_GROUPS: &[(&str, &str)] = &[("Home", "Add-ins")];
+
+/// Which buttons of a big group stay on the strip: `(tab, group, ids)`,
+/// the ids in the order they're painted. Every other command of the
+/// group goes behind the group's trailing "More" button
+/// ([`more_id`]), in catalog order. A group with no row here shows
+/// every command as a button — right for the many groups of five
+/// commands or fewer.
+///
+/// Chosen to match what Excel's own ribbon shows first. Every id must be
+/// a real catalog entry of that tab and group
+/// ([`tests::every_primary_is_a_catalog_entry_of_its_group`]).
+const PRIMARY: &[(&str, &str, &[&str])] = &[
+    (
+        "Home",
+        "Font",
+        &[
+            "home.bold",
+            "home.italic",
+            "home.underline",
+            "home.increaseFontSize",
+            "home.decreaseFontSize",
+            "home.borders",
+            "home.fillColor",
+            "home.fontColor",
+        ],
+    ),
+    (
+        "Home",
+        "Alignment",
+        &[
+            "home.alignLeft",
+            "home.alignCenter",
+            "home.alignRight",
+            "home.decreaseIndent",
+            "home.increaseIndent",
+            "home.wrapText",
+            "home.mergeCenter",
+        ],
+    ),
+    (
+        "Home",
+        "Styles",
+        &[
+            "home.conditionalFormat",
+            "home.formatAsTable",
+            "home.cellStyle",
+        ],
+    ),
+    (
+        "Home",
+        "Cells",
+        &[
+            "home.insertRows",
+            "home.insertColumns",
+            "home.deleteRows",
+            "home.deleteColumns",
+            "home.formatCells",
+        ],
+    ),
+    (
+        "Home",
+        "Editing",
+        &[
+            "formulas.autoSum",
+            "edit.fillDown",
+            "edit.clearContents",
+            "data.sortAscending",
+            "data.sortDescending",
+            "data.filter",
+            "edit.find",
+            "edit.replace",
+        ],
+    ),
+    (
+        "Formulas",
+        "Function Library",
+        &[
+            "formulas.insertFunction",
+            "formulas.recentlyUsed",
+            "formulas.logical",
+            "formulas.text",
+            "formulas.dateTime",
+            "formulas.lookupReference",
+            "formulas.mathTrig",
+        ],
+    ),
+    (
+        "Formulas",
+        "Formula Auditing",
+        &[
+            "formulas.tracePrecedents",
+            "formulas.traceDependents",
+            "formulas.showFormulas",
+            "formulas.errorChecking",
+        ],
+    ),
+    (
+        "Data",
+        "Sort & Filter",
+        &["data.sortAscending", "data.sortDescending", "data.filter"],
+    ),
+    (
+        "Data",
+        "Data Tools",
+        &[
+            "data.textToColumns",
+            "data.removeDuplicates",
+            "data.validation",
+        ],
+    ),
+    (
+        "View",
+        "Window",
+        &["view.newWindow", "view.freezePanes", "view.split"],
+    ),
+];
+
+/// Prefix of every "More" button's [`WidgetId`]: `ribbon.more:<tab>:<group>`.
+/// It is not a catalog id — [`parse_more_id`] picks it out before a
+/// click or Enter reaches the engine, and it opens the group's overflow
+/// menu instead.
+const MORE_PREFIX: &str = "ribbon.more:";
+
+/// The id of `group`'s "More" button on `tab`.
+pub fn more_id(tab: &str, group: &str) -> String {
+    format!("{MORE_PREFIX}{tab}:{group}")
+}
+
+/// `(tab, group)` when `id` is a "More" button's id ([`more_id`]).
+pub fn parse_more_id(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(MORE_PREFIX)?.split_once(':')
+}
+
+/// Split `group`'s commands into the ones painted as buttons and the
+/// ones behind its "More" button, per [`PRIMARY`]. Primaries come in the
+/// table's order, the rest in catalog order; a group with no [`PRIMARY`]
+/// row has everything as a primary and nothing behind "More".
+fn split_group<'a>(tab: &str, group: &'a RibbonGroupView) -> (Vec<&'a Entry>, Vec<&'a Entry>) {
+    let Some(&(_, _, ids)) = PRIMARY
+        .iter()
+        .find(|&&(t, g, _)| t == tab && g == group.group)
+    else {
+        return (group.items.iter().collect(), Vec::new());
+    };
+    let primaries = ids
+        .iter()
+        .filter_map(|id| group.items.iter().find(|e| e.id == *id))
+        .collect();
+    let rest = group
+        .items
+        .iter()
+        .filter(|e| !ids.contains(&e.id))
+        .collect();
+    (primaries, rest)
+}
+
+/// The commands behind the "More" button of `tab`'s group named `group`
+/// (empty when the group shows everything, or isn't on this tab).
+pub fn more_entries<'a>(tab: &'a RibbonTabView, group: &str) -> Vec<&'a Entry> {
+    tab.groups
+        .iter()
+        .find(|g| g.group == group)
+        .map(|g| split_group(tab.tab, g).1)
+        .unwrap_or_default()
 }
 
 /// One [`ToolbarButton::Group`] for `group` — the per-group half of
@@ -293,22 +539,52 @@ pub fn toolbar(tab: &RibbonTabView, nerd_font_glyphs: bool) -> Toolbar {
 /// above. `id` namespaces by both `tab` and the group's own name, since
 /// two different tabs can otherwise share a group name (e.g. a future
 /// "Styles" group on more than one tab) and `WidgetId`s are interned
-/// globally, not per-`Toolbar`.
+/// globally, not per-`Toolbar`. A group with commands behind
+/// [`PRIMARY`] ends in a "More" button.
 fn group_button(
     tab: &'static str,
     group: &RibbonGroupView,
     nerd_font_glyphs: bool,
+    size: ButtonSize,
 ) -> ToolbarButton {
+    let (primaries, rest) = split_group(tab, group);
+    let mut items: Vec<ToolbarButton> = primaries
+        .into_iter()
+        .map(|entry| action_button(entry, nerd_font_glyphs, size))
+        .collect();
+    if !rest.is_empty() {
+        items.push(more_button(tab, group.group, size));
+    }
     ToolbarButton::Group {
-        id: WidgetId::new(format!("quadracalc-ribbon-group:{tab}:{}", group.group)),
-        items: group
-            .items
-            .iter()
-            .map(|entry| action_button(entry, nerd_font_glyphs))
-            .collect(),
+        id: group_id(tab, group.group),
+        items,
         exclusive: false,
-        label: None,
+        // Never painted (the caption is). Read by assistive technology,
+        // and by quadraui as the entry's name when the whole group is
+        // shed into the overflow menu.
+        label: Some(group.group.to_string()),
         caption: Some(group.group.to_string()),
+    }
+}
+
+/// The trailing "More" button of one group: same look as every other
+/// ribbon button, always enabled (the menu it opens greys out what can't
+/// run, with the palette's reasons).
+fn more_button(tab: &str, group: &str, size: ButtonSize) -> ToolbarButton {
+    ToolbarButton::Action {
+        id: WidgetId::new(more_id(tab, group)),
+        label: "More…".into(),
+        icon: None,
+        key_hint: None,
+        enabled: true,
+        is_active: false,
+        tooltip: format!("More {group} commands"),
+        spec: Some({
+            let mut spec = ButtonSpec::new("More…");
+            spec.size = size;
+            spec.variant = ButtonVariant::Ghost;
+            spec
+        }),
     }
 }
 
@@ -384,7 +660,7 @@ pub fn with_highlighted_action(mut bar: Toolbar, id: Option<WidgetId>) -> Toolba
 /// pick up a solid, accent-filled look `ButtonSpec::new`'s own
 /// `ButtonVariant::Primary` default would otherwise give every one of
 /// them on a pixel backend.
-fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
+fn action_button(entry: &Entry, nerd_font_glyphs: bool, size: ButtonSize) -> ToolbarButton {
     // No icon at all when nerd fonts are off, rather than `icon_for`'s
     // ASCII fallback: that fallback exists for a caller painting icon
     // and label side by side (see `icon_for`'s own doc), but this
@@ -394,22 +670,22 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
     // literally repeated the label, as the doubled-up text this exact
     // code used to paint ("Paste Paste", "Format Painter Format
     // Painter").
-    let icon = nerd_font_glyphs
-        .then(|| icon_for(entry.id))
-        .flatten()
-        .map(|icon| icon.glyph);
+    let icon = nerd_font_glyphs.then(|| icon_for(entry.id)).flatten();
     ToolbarButton::Action {
         id: WidgetId::new(entry.id),
         label: entry.label.into(),
-        icon,
+        icon: icon.as_ref().map(|icon| icon.glyph.clone()),
         key_hint: None,
         enabled: entry.enabled,
         is_active: false,
         tooltip: entry.disabled_reason.clone().unwrap_or_default(),
         spec: Some({
             let mut spec = ButtonSpec::new(entry.label);
-            spec.size = ButtonSize::Large;
+            spec.size = size;
             spec.variant = ButtonVariant::Ghost;
+            // A button with a `spec` paints `spec.icon`, not the
+            // action's own `icon` field above.
+            spec.icon = icon;
             spec
         }),
     }
@@ -419,11 +695,165 @@ fn action_button(entry: &Entry, nerd_font_glyphs: bool) -> ToolbarButton {
 mod tests {
     use super::*;
     use gridcraft_engine::catalog::CATALOG;
+    use quadraui::StyledText;
 
     fn session() -> Session {
         let mut s = Session::new();
         s.new_workbook();
         s
+    }
+
+    #[test]
+    fn every_primary_is_a_catalog_entry_of_its_group() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        for &(tab, group, ids) in PRIMARY {
+            let g = tabs
+                .iter()
+                .find(|t| t.tab == tab)
+                .and_then(|t| t.groups.iter().find(|g| g.group == group))
+                .unwrap_or_else(|| panic!("PRIMARY names a missing group {tab}/{group}"));
+            for id in ids {
+                assert!(
+                    g.items.iter().any(|e| e.id == *id),
+                    "{id} is not in {tab}/{group}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_is_a_button_or_behind_more_except_hidden_groups() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        for tab in &tabs {
+            let bar = toolbar(tab, false);
+            for group in &tab.groups {
+                let hidden = HIDDEN_GROUPS.contains(&(tab.tab, group.group));
+                let (primaries, rest) = split_group(tab.tab, group);
+                assert_eq!(
+                    primaries.len() + rest.len(),
+                    group.items.len(),
+                    "{}/{} loses or duplicates a command",
+                    tab.tab,
+                    group.group
+                );
+                let has_more = bar.buttons.iter().any(|b| match b {
+                    ToolbarButton::Group { items, .. } => items.iter().any(|i| {
+                        matches!(i, ToolbarButton::Action { id, .. }
+                            if id.as_str() == more_id(tab.tab, group.group))
+                    }),
+                    _ => false,
+                });
+                assert_eq!(has_more, !rest.is_empty() && !hidden);
+            }
+        }
+    }
+
+    #[test]
+    fn the_ribbon_is_curated_down_to_a_few_buttons_per_group() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        for tab in &tabs {
+            for button in &toolbar(tab, false).buttons {
+                if let ToolbarButton::Group { items, id, .. } = button {
+                    assert!(
+                        items.len() <= 9,
+                        "{} has {} buttons",
+                        id.as_str(),
+                        items.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn home_drops_add_ins_from_the_strip_but_keeps_it_in_the_model() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        assert!(home.groups.iter().any(|g| g.group == "Add-ins"));
+        let captions: Vec<String> = toolbar(home, false)
+            .buttons
+            .iter()
+            .filter_map(|b| match b {
+                ToolbarButton::Group { caption, .. } => caption.clone(),
+                _ => None,
+            })
+            .collect();
+        assert!(!captions.iter().any(|c| c == "Add-ins"));
+        assert!(captions.iter().any(|c| c == "Font"));
+    }
+
+    #[test]
+    fn overflow_menu_names_each_hidden_group_and_drops_its_submenu() {
+        let group = ContextMenuItem {
+            id: Some(group_id("Home", "Editing")),
+            label: StyledText::plain("Editing"),
+            submenu: Some(vec![ContextMenuItem::default()]),
+            ..Default::default()
+        };
+        let menu = overflow_menu(vec![group]);
+        assert_eq!(menu.len(), 1);
+        assert!(menu[0].submenu.is_none());
+        let id = menu[0].id.as_ref().expect("keeps the group's id").as_str();
+        assert_eq!(parse_group_id(id), Some(("Home", "Editing")));
+        assert_eq!(parse_group_id("home.bold"), None);
+    }
+
+    #[test]
+    fn a_narrow_home_sheds_editing_first_and_never_clipboard_or_font_before_them() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        let p = overflow_priorities(home);
+        let rank = |g: &str| p.get(&group_id("Home", g));
+        for first in ["Editing", "Styles", "Number", "Cells", "Alignment"] {
+            assert!(rank(first) < rank("Font"), "{first} should go before Font");
+            assert!(rank(first) < rank("Clipboard"));
+        }
+        assert!(rank("Editing") < rank("Styles"));
+        assert!(rank("Styles") < rank("Number"));
+        assert!(rank("Number") < rank("Cells"));
+    }
+
+    #[test]
+    fn the_toolbar_asks_for_a_menu_overflow_and_sizes_every_button_as_told() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        let bar = toolbar_sized(home, false, ButtonSize::Normal);
+        assert_eq!(bar.overflow, ToolbarOverflow::Menu);
+        for button in &bar.buttons {
+            let ToolbarButton::Group { items, .. } = button else {
+                panic!("expected a Group");
+            };
+            for item in items {
+                let ToolbarButton::Action { spec, .. } = item else {
+                    panic!("expected an Action");
+                };
+                assert_eq!(spec.as_ref().unwrap().size, ButtonSize::Normal);
+            }
+        }
+    }
+
+    #[test]
+    fn more_ids_round_trip_and_catalog_ids_are_not_more_ids() {
+        let id = more_id("Data", "Sort & Filter");
+        assert_eq!(parse_more_id(&id), Some(("Data", "Sort & Filter")));
+        assert_eq!(parse_more_id("home.bold"), None);
+    }
+
+    #[test]
+    fn font_more_holds_the_commands_that_are_not_buttons() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let home = tabs.iter().find(|t| t.tab == "Home").expect("Home");
+        let more: Vec<&str> = more_entries(home, "Font").iter().map(|e| e.id).collect();
+        assert!(more.contains(&"home.strikethrough"));
+        assert!(more.contains(&"home.fontName"));
+        assert!(!more.contains(&"home.bold"));
     }
 
     #[test]
@@ -528,58 +958,53 @@ mod tests {
         assert_eq!(got, seen);
     }
 
-    /// The exact set of ids [`icon_for`] curates — shared by every test
-    /// below that needs to walk them.
-    const CURATED_ICON_IDS: [&str; 10] = [
-        "home.bold",
-        "home.italic",
-        "home.underline",
-        "home.percent",
-        "data.filter",
-        "data.sortAscending",
-        "data.sortDescending",
-        "edit.paste",
-        "edit.formatPainter",
-        "formulas.autoSum",
-    ];
-
-    /// Every [`icon_for`] mapping is a real `CATALOG` id — a typo here
-    /// would silently map an icon to a button that doesn't exist.
+    /// Every [`ICONS`] row names a real `CATALOG` id and a real codicon
+    /// (so [`icon_for`] can't panic at runtime), with a non-empty glyph
+    /// and a fallback that is short and never the button's own label.
     #[test]
-    fn every_mapped_id_is_a_real_catalog_id() {
-        let catalog_ids: Vec<&str> = CATALOG.iter().map(|&(id, _, _, _)| id).collect();
-        for id in CURATED_ICON_IDS {
-            assert!(catalog_ids.contains(&id), "{id} is not in CATALOG");
-            assert!(
-                icon_for(id).is_some(),
-                "icon_for({id}) should map to an icon"
-            );
-        }
-    }
-
-    /// Every mapped icon carries a non-empty glyph and a non-empty
-    /// `fallback`, and that `fallback` is never the id's own catalog
-    /// label — painting `icon` and `label` side by side would otherwise
-    /// literally repeat the same word twice (the exact "Paste Paste" /
-    /// "Format Painter Format Painter" look this issue's own report
-    /// complained about).
-    #[test]
-    fn every_mapped_icons_fallback_is_short_and_distinct_from_its_label() {
-        for id in CURATED_ICON_IDS {
-            let icon = icon_for(id).unwrap();
-            assert!(!icon.glyph.is_empty(), "{id}'s glyph is empty");
-            assert!(!icon.fallback.is_empty(), "{id}'s fallback is empty");
+    fn every_icon_names_a_real_catalog_id_and_codicon() {
+        for &(id, _, _) in ICONS {
             let label = CATALOG
                 .iter()
                 .find(|&&(catalog_id, _, _, _)| catalog_id == id)
                 .map(|&(_, _, _, label)| label)
                 .unwrap_or_else(|| panic!("{id} is not in CATALOG"));
-            assert_ne!(
-                icon.fallback, label,
-                "{id}'s fallback {:?} repeats its own label verbatim",
-                icon.fallback
-            );
+            let icon = icon_for(id).unwrap_or_else(|| panic!("icon_for({id}) is None"));
+            assert!(!icon.glyph.is_empty(), "{id}'s glyph is empty");
+            assert!(!icon.fallback.is_empty(), "{id}'s fallback is empty");
+            assert_ne!(icon.fallback, label, "{id}'s fallback repeats its label");
         }
+    }
+
+    /// A button with a `spec` paints `spec.icon` on a pixel backend, not
+    /// the action's own `icon`, so the glyph must land in both — and only
+    /// when the glyph flag is on.
+    #[test]
+    fn a_curated_button_carries_its_icon_in_the_spec_only_when_glyphs_are_on() {
+        let s = session();
+        let tabs = ribbon_tabs(&s);
+        let entry = tabs
+            .iter()
+            .flat_map(|t| t.groups.iter())
+            .flat_map(|g| g.items.iter())
+            .find(|e| e.id == "home.bold")
+            .unwrap();
+        for (on, want) in [(true, true), (false, false)] {
+            let ToolbarButton::Action { icon, spec, .. } =
+                action_button(entry, on, ButtonSize::Large)
+            else {
+                panic!("expected an Action");
+            };
+            assert_eq!(icon.is_some(), want);
+            assert_eq!(spec.unwrap().icon.is_some(), want);
+        }
+    }
+
+    /// The two ids that used to borrow a non-codicon glyph are text-only.
+    #[test]
+    fn underline_and_autosum_have_no_icon() {
+        assert_eq!(icon_for("home.underline"), None);
+        assert_eq!(icon_for("formulas.autoSum"), None);
     }
 
     /// An id this first pass hasn't curated an icon for falls back to
@@ -629,8 +1054,13 @@ mod tests {
         let tabs = ribbon_tabs(&s);
         let home = tabs.iter().find(|t| t.tab == "Home").unwrap();
         let bar = toolbar(home, false);
-        assert_eq!(bar.buttons.len(), home.groups.len());
-        for (button, group) in bar.buttons.iter().zip(home.groups.iter()) {
+        let shown: Vec<_> = home
+            .groups
+            .iter()
+            .filter(|g| !HIDDEN_GROUPS.contains(&("Home", g.group)))
+            .collect();
+        assert_eq!(bar.buttons.len(), shown.len());
+        for (button, group) in bar.buttons.iter().zip(shown) {
             let ToolbarButton::Group {
                 items,
                 caption,
@@ -642,7 +1072,12 @@ mod tests {
             };
             assert_eq!(caption.as_deref(), Some(group.group));
             assert!(!exclusive, "a ribbon group is never a radio group");
-            assert_eq!(items.len(), group.items.len());
+            let (primaries, rest) = split_group("Home", group);
+            assert_eq!(
+                items.len(),
+                primaries.len() + usize::from(!rest.is_empty()),
+                "one Action per primary, plus one More when anything is left over"
+            );
             assert!(
                 items
                     .iter()

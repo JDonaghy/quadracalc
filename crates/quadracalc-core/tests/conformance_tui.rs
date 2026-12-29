@@ -592,6 +592,14 @@ fn tui_vim_keymap_status_bar_shows_vim_hints() {
 }
 
 #[test]
+fn tui_ribbon_more_button_opens_the_rest_of_a_group() {
+    // Wide enough that Home's Font group (and its More…) clears the
+    // toolbar's own `Clip` layout, like the other ribbon scenarios.
+    let mut driver = TuiDriver::new(CalcApp::new(), 900, 20);
+    scenarios::ribbon_more_button_opens_the_rest_of_a_group(&mut driver);
+}
+
+#[test]
 fn tui_vim_insert_and_append_edit_the_cell_in_place() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::vim_insert_and_append_edit_the_cell_in_place(&mut driver);
@@ -705,4 +713,10 @@ fn tui_vim_formula_bar_click_mid_edit_keeps_insert_mode() {
 fn tui_vim_formula_bar_click_at_caret_types_no_stray_i() {
     let mut driver = TuiDriver::new(CalcApp::new(), 80, 20);
     scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
+}
+
+#[test]
+fn tui_ribbon_overflow_lists_the_groups_that_do_not_fit() {
+    let mut driver = TuiDriver::new(CalcApp::new(), 100, 20);
+    scenarios::ribbon_overflow_lists_the_groups_that_do_not_fit(&mut driver);
 }

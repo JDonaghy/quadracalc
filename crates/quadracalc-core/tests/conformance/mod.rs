@@ -2194,6 +2194,62 @@ pub fn vim_keymap_status_bar_shows_vim_hints<D: ConformanceDriver + DriverInput>
     assert!(!d.screen_has("F2 edit"));
 }
 
+/// A ribbon group with more commands than fit as buttons ends in a
+/// "More…" button; clicking it opens a menu of the rest, and picking one
+/// runs it. Home's Font group is the first with a "More…" (Clipboard,
+/// before it, shows all five of its commands), and Strikethrough is one
+/// of the commands it keeps off the strip. Needs a blank
+/// `CalcApp::new()` as its fixture, showing Home.
+pub fn ribbon_more_button_opens_the_rest_of_a_group<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    assert!(
+        !d.screen_has("Strikethrough"),
+        "Strikethrough is not a Font button, only behind More…"
+    );
+    assert!(d.screen_has("Bold"), "Bold stays a Font button");
+    d.click_text("More…");
+    assert!(
+        d.screen_has("Strikethrough"),
+        "clicking More… should list the Font commands that aren't buttons"
+    );
+    d.click_text("Strikethrough");
+    assert!(
+        !d.screen_has("Strikethrough"),
+        "picking a command should run it and close the menu"
+    );
+}
+
+/// On a window too narrow for the whole Home tab the ribbon sheds its
+/// lowest-priority groups behind a trailing `»`, and clicking it lists
+/// them. Needs a blank `CalcApp::new()` as its fixture, in a window
+/// that fits Clipboard but not every group after it.
+pub fn ribbon_overflow_lists_the_groups_that_do_not_fit<D: ConformanceDriver + DriverInput>(
+    d: &mut D,
+) {
+    assert!(
+        d.screen_has("»"),
+        "a window too narrow for Home should show the ribbon's overflow control"
+    );
+    assert!(
+        !d.screen_has("Editing"),
+        "Editing is shed first, so it is not painted as a group"
+    );
+    d.click_text("»");
+    assert!(
+        d.screen_has("Editing"),
+        "clicking » should list the groups that did not fit"
+    );
+    d.click_text("Editing");
+    assert!(
+        d.screen_has("Fill Down"),
+        "picking a listed group should list its commands"
+    );
+    d.click_text("Fill Down");
+    assert!(
+        !d.screen_has("Fill Down"),
+        "picking a command should run it and close the menu"
+    );
+}
+
 /// Under the vim keymap `A`/`a` append to the cursor cell's text and
 /// `I`/`i` insert at its start, keeping the content (unlike `c`, which
 /// clears it first). Needs a blank `CalcApp::new()` as its fixture.

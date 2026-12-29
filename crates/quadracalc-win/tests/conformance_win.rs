@@ -358,6 +358,13 @@ fn win_vim_keymap_status_bar_shows_vim_hints() {
 }
 
 #[test]
+fn win_ribbon_more_button_opens_the_rest_of_a_group() {
+    // Wide enough that Home's Font group clears the toolbar's `Clip` layout.
+    let mut driver = WinDriver::new(CalcApp::new(), 6000, H);
+    scenarios::ribbon_more_button_opens_the_rest_of_a_group(&mut driver);
+}
+
+#[test]
 fn win_vim_insert_and_append_edit_the_cell_in_place() {
     let mut driver = WinDriver::new(CalcApp::new(), W, H);
     scenarios::vim_insert_and_append_edit_the_cell_in_place(&mut driver);
@@ -471,4 +478,10 @@ fn win_vim_formula_bar_click_mid_edit_keeps_insert_mode() {
 fn win_vim_formula_bar_click_at_caret_types_no_stray_i() {
     let mut driver = WinDriver::new(CalcApp::new(), W, H);
     scenarios::vim_formula_bar_click_at_caret_types_no_stray_i(&mut driver);
+}
+
+#[test]
+fn win_ribbon_overflow_lists_the_groups_that_do_not_fit() {
+    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    scenarios::ribbon_overflow_lists_the_groups_that_do_not_fit(&mut driver);
 }
