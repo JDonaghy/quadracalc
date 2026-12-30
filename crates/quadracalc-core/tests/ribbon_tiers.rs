@@ -90,7 +90,7 @@ fn the_palette_reaches_every_command_at_every_tier() {
 /// outside the window, and pixel drivers may wrap the labels differently).
 #[test]
 fn menu_bar_and_tab_strip_do_not_repeat_each_other() {
-    let mut shown = TuiDriver::new(CalcApp::new(), 110, 24);
+    let shown = TuiDriver::new(CalcApp::new(), 110, 24);
     for tab in ["Insert", "Formulas", "Data"] {
         assert_eq!(
             shown.inventory().count(tab),
@@ -100,7 +100,7 @@ fn menu_bar_and_tab_strip_do_not_repeat_each_other() {
     }
     assert!(shown.screen_has("File") && shown.screen_has("View"));
 
-    let mut hidden = TuiDriver::new(CalcApp::new(), 70, 24);
+    let hidden = TuiDriver::new(CalcApp::new(), 70, 24);
     for tab in ["Insert", "Formulas", "Data", "File", "View"] {
         assert_eq!(
             hidden.inventory().count(tab),
