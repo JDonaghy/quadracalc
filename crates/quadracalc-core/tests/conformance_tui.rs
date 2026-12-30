@@ -736,4 +736,7 @@ fn menus_floor() -> CalcApp {
 #[test]
 fn tui_title_bar_icon_row_is_not_a_terminal_feature() {
     let _ = scenarios::title_bar_icon_row_undoes_an_edit::<TuiDriver<CalcApp>>;
+    let _ = scenarios::title_bar_keyboard_reaches_undo::<TuiDriver<CalcApp>>;
+    // `scenarios::title_bar_hover_repaints_once` needs pixel bounds a TuiDriver has no
+    // notion of, so it cannot be named with a TuiDriver type argument.
 }

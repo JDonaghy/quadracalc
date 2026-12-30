@@ -516,3 +516,19 @@ fn mac_title_bar_icon_row_undoes_an_edit() {
     let mut driver = MacDriver::new(app, W, H);
     scenarios::title_bar_icon_row_undoes_an_edit(&mut driver);
 }
+
+#[test]
+fn mac_title_bar_keyboard_reaches_undo() {
+    let mut app = CalcApp::new();
+    app.set_client_titlebar(true);
+    let mut driver = MacDriver::new(app, W, H);
+    scenarios::title_bar_keyboard_reaches_undo(&mut driver);
+}
+
+#[test]
+fn mac_title_bar_hover_repaints_once() {
+    let mut app = CalcApp::new();
+    app.set_client_titlebar(true);
+    let mut driver = MacDriver::new(app, W, H);
+    scenarios::title_bar_hover_repaints_once(&mut driver);
+}
