@@ -571,6 +571,14 @@ pub struct View {
 }
 
 /// What the keyboard is driving, as the status bar names it.
+/// The rungs of the ribbon's degrade ladder; see `CalcApp::ribbon_tier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RibbonTier {
+    Full,
+    Compact,
+    Hidden,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     /// Moving around the grid.
@@ -1928,13 +1936,50 @@ impl CalcApp {
     /// blank. Raise this back when that lands.
     const RIBBON_TOOLBAR_ROWS_PIXEL: f32 = 2.0;
 
+    /// Toolbar rows in `RibbonTier::Compact`: the buttons on one line.
+    const RIBBON_TOOLBAR_ROWS_COMPACT: f32 = 1.0;
+
     /// Button size for the ribbon: `Large` (stacked icon over label) on a
     /// terminal, `Normal` (one row) on a pixel backend, which can't stack.
-    fn ribbon_button_size(backend: &dyn Backend) -> quadraui::ButtonSize {
-        if Self::is_tui_shaped(backend) {
+    /// A terminal in `RibbonTier::Compact` has one toolbar row, so there
+    /// is nothing to stack in: `Normal` there too.
+    fn ribbon_button_size(&self, backend: &dyn Backend) -> quadraui::ButtonSize {
+        if Self::is_tui_shaped(backend) && self.ribbon_tier(backend) == RibbonTier::Full {
             quadraui::ButtonSize::Large
         } else {
             quadraui::ButtonSize::Normal
+        }
+    }
+
+    /// Rows a terminal needs for the `RibbonTier::Full` ribbon (tab strip
+    /// plus three toolbar rows) and still leave the grid usable. Shorter
+    /// than this, down to [`Self::RIBBON_MIN_ROWS`], the ribbon is
+    /// `Compact`.
+    const RIBBON_FULL_ROWS: f32 = 24.0;
+
+    /// Which rung of the ribbon's degrade ladder this frame is on.
+    ///
+    /// - **Full**: tab strip plus a three-row toolbar of boxed, captioned
+    ///   groups with stacked buttons; groups that don't fit go behind `»`.
+    ///   Every pixel backend, and a terminal at least
+    ///   [`Self::RIBBON_FULL_ROWS`] tall.
+    /// - **Compact**: tab strip plus a one-row toolbar, buttons not
+    ///   stacked, no captions; the same `»` for what doesn't fit. A
+    ///   terminal from [`Self::RIBBON_MIN_ROWS`] to just under Full.
+    /// - **Hidden**: no ribbon rows at all. A terminal narrower or
+    ///   shorter than [`Self::RIBBON_MIN_COLS`]×[`Self::RIBBON_MIN_ROWS`]
+    ///   starts here, as does View › Ribbon off or Ctrl+F1. The menu bar
+    ///   (every ribbon command lives in a menu), the command palette and
+    ///   the vim `:` line carry everything at every tier.
+    fn ribbon_tier(&self, backend: &dyn Backend) -> RibbonTier {
+        if !self.resolved_ribbon_visible(backend) {
+            RibbonTier::Hidden
+        } else if !Self::is_tui_shaped(backend)
+            || backend.viewport().height >= Self::RIBBON_FULL_ROWS
+        {
+            RibbonTier::Full
+        } else {
+            RibbonTier::Compact
         }
     }
 
@@ -2004,6 +2049,9 @@ impl CalcApp {
     fn ribbon_toolbar_rows(&self, backend: &dyn Backend) -> f32 {
         if !Self::is_tui_shaped(backend) {
             return Self::RIBBON_TOOLBAR_ROWS_PIXEL;
+        }
+        if self.ribbon_tier(backend) == RibbonTier::Compact {
+            return Self::RIBBON_TOOLBAR_ROWS_COMPACT;
         }
         let boxes_groups = self
             .resolved_ribbon_active_tab()
@@ -2171,7 +2219,7 @@ impl CalcApp {
                         ribbon::toolbar_sized(
                             tab,
                             self.nerd_font_glyphs,
-                            Self::ribbon_button_size(backend),
+                            self.ribbon_button_size(backend),
                         )
                     })
                     .and_then(|bar| ribbon::focus_stops(&bar).first().copied());
@@ -2221,11 +2269,8 @@ impl CalcApp {
         let Some(tab) = self.view.ribbon_tabs.iter().find(|t| t.tab == tab_name) else {
             return Reaction::Continue;
         };
-        let bar = ribbon::toolbar_sized(
-            tab,
-            self.nerd_font_glyphs,
-            Self::ribbon_button_size(backend),
-        );
+        let bar =
+            ribbon::toolbar_sized(tab, self.nerd_font_glyphs, self.ribbon_button_size(backend));
         let stops = ribbon::focus_stops(&bar);
         if stops.is_empty() {
             return Reaction::Continue;
@@ -3052,7 +3097,7 @@ impl AppLogic for CalcApp {
                 let mut bar = ribbon::toolbar_sized(
                     tab,
                     self.nerd_font_glyphs,
-                    Self::ribbon_button_size(backend),
+                    self.ribbon_button_size(backend),
                 );
                 // Every ribbon button lives nested inside one of this
                 // `Toolbar`'s own `ToolbarButton::Group`s (see
@@ -3504,7 +3549,7 @@ impl AppLogic for CalcApp {
                     let bar = ribbon::toolbar_sized(
                         tab,
                         self.nerd_font_glyphs,
-                        Self::ribbon_button_size(backend),
+                        self.ribbon_button_size(backend),
                     );
                     let local_x = position.x - toolbar_rect.x;
                     let local_y = position.y - toolbar_rect.y;
@@ -3582,7 +3627,7 @@ impl AppLogic for CalcApp {
                     let bar = ribbon::toolbar_sized(
                         tab,
                         self.nerd_font_glyphs,
-                        Self::ribbon_button_size(backend),
+                        self.ribbon_button_size(backend),
                     );
                     let layout = backend.layout_primitive(toolbar_rect, &bar).layout;
                     self.ribbon_hover.update(
