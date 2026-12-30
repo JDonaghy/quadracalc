@@ -507,4 +507,11 @@ fn menus_floor() -> CalcApp {
     let mut app = CalcApp::new();
     app.set_ribbon_visible(false);
     app
+
+#[test]
+fn mac_title_bar_icon_row_undoes_an_edit() {
+    let mut app = CalcApp::new();
+    app.set_client_titlebar(true);
+    let mut driver = MacDriver::new(app, W, H);
+    scenarios::title_bar_icon_row_undoes_an_edit(&mut driver);
 }

@@ -30,6 +30,7 @@ mod search;
 mod sheet_view;
 mod sheets;
 mod sidebar;
+mod titlebar;
 mod ui_requests;
 mod user_keymaps;
 mod vim;

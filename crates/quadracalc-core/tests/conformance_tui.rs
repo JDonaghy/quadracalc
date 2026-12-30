@@ -728,4 +728,11 @@ fn menus_floor() -> CalcApp {
     let mut app = CalcApp::new();
     app.set_ribbon_visible(false);
     app
+
+/// A terminal has no title bar to hold the icon row, so this scenario is
+/// excluded from the TUI runner (see `conformance_registration.rs`); the
+/// reference keeps it compiled and used.
+#[test]
+fn tui_title_bar_icon_row_is_not_a_terminal_feature() {
+    let _ = scenarios::title_bar_icon_row_undoes_an_edit::<TuiDriver<CalcApp>>;
 }

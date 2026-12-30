@@ -42,7 +42,7 @@
 //! call exists after all) also fails, so the list can't go stale once
 //! someone adds the call.
 //!
-//! No `EXCLUDED` entries exist today: every scenario in every runner,
+//! One `EXCLUDED` entry exists today (the TUI has no title bar); otherwise every scenario in every runner,
 //! including the ones that reach a real native dialog the headless
 //! driver can't drive, is registered as an `#[ignore]`d call rather than
 //! left out — see `menu_save_with_no_file_opens_save_as`'s own doc in
@@ -56,7 +56,11 @@ use std::collections::BTreeSet;
 /// neither go stale (an entry that becomes registered fails) nor paper
 /// over a silent dead-code risk (an entry with no reference at all
 /// fails).
-const EXCLUDED: &[(&str, &str, &str)] = &[];
+const EXCLUDED: &[(&str, &str, &str)] = &[(
+    "conformance_tui.rs",
+    "title_bar_icon_row_undoes_an_edit",
+    "a terminal has no client-side title bar row to hold the icon buttons",
+)];
 
 const MOD_RS: &str = include_str!("conformance/mod.rs");
 const TUI_RS: &str = include_str!("conformance_tui.rs");

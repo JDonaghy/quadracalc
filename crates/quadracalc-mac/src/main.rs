@@ -23,6 +23,9 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/quadracalc-
 fn run_config() -> quadraui::macos::RunConfig {
     quadraui::macos::RunConfig::new("quadracalc")
         .with_app_icon(quadraui::ImageSource::Bytes(APP_ICON_PNG.to_vec()))
+        // The app paints its own title row (undo/redo/save/palette beside
+        // the traffic lights); the native traffic lights stay.
+        .with_client_side_titlebar(true)
 }
 
 #[cfg(target_os = "macos")]
@@ -46,6 +49,7 @@ fn main() -> std::process::ExitCode {
     // own default leaves it disabled, since the library has no way to
     // tell this real run apart from a unit test or fixture; see
     // `CalcApp::set_recent_store_path`'s own doc.
+    app.set_client_titlebar(true);
     app.set_recent_store_path(quadracalc_core::CalcApp::default_recent_store_path());
     // Startup keymap setting: read once here, never by `CalcApp` itself
     // — see `CalcApp::set_keymap`'s own doc for why. Default is
