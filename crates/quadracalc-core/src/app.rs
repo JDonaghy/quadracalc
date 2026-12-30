@@ -232,15 +232,24 @@ pub struct CalcApp {
     /// Vim Keymap, and the command palette, see `crate::palette`'s own
     /// `extra_entries`) flips it through `run_command_id`. `Keymap::
     /// Excel` on every `Self::new`, on purpose, same reasoning as
-    /// `recent_store`'s own doc: this field is the *runtime* value only,
-    /// never persisted from here — the *startup* default lives in
-    /// `crate::keymap`'s own settings file, read once by each binary's
-    /// `main()` through `Self::default_keymap_setting_path` and handed
-    /// in with `Self::set_keymap` before the first `setup`/`handle`
-    /// call, exactly like `recent_store`'s own opt-in. Toggling this at
-    /// runtime changes only the current session — it never rewrites
-    /// that file.
+    /// `recent_store`'s own doc: this field is only ever changed through
+    /// `Self::set_keymap`, which each binary's `main()` also calls once
+    /// at startup with whatever `crate::keymap`'s own settings file last
+    /// held (`Self::default_keymap_setting_path`/`Self::
+    /// load_keymap_setting`), before the first `setup`/`handle` call,
+    /// exactly like `recent_store`'s own opt-in. Every user-initiated
+    /// switch — `menu::KEYMAP_TOGGLE` and `:set keymap=`/`:set km=` —
+    /// goes through `Self::switch_keymap` instead, which also persists
+    /// the change to `keymap_setting_path` so the *next* session starts
+    /// in it too.
     keymap: Keymap,
+    /// Where `Self::switch_keymap` persists `keymap` as the startup
+    /// default — `None` (`Self::new`'s own default) disables persistence
+    /// entirely, the same "explicit opt-in" shape as
+    /// `user_mappings_path`. Each of this workspace's four binaries
+    /// calls `Self::set_keymap_setting_path` once at startup with
+    /// `Self::default_keymap_setting_path`.
+    keymap_setting_path: Option<std::path::PathBuf>,
     /// Vim normal mode's own state between key presses — a count, a
     /// pending prefix, the `:` command line, marks and the jumplist.
     /// Only read while `keymap` is `Keymap::Vim` (see `crate::vim`).
@@ -689,6 +698,7 @@ impl CalcApp {
             nerd_font_override: None,
             ribbon_visible: None,
             keymap: Keymap::default(),
+            keymap_setting_path: None,
             vim: VimState::default(),
             vim_pending_change: false,
             vim_macro_depth: 0,
@@ -748,9 +758,9 @@ impl CalcApp {
     /// each binary's `main()` calls this once at startup with whatever
     /// [`keymap::load_keymap_setting`] reports for
     /// [`Self::default_keymap_setting_path`], before the first `setup`/
-    /// `handle` call. `run_command_id`'s own `menu::KEYMAP_TOGGLE` arm
-    /// calls this too, at runtime, but never persists the change — see
-    /// `Self::keymap`'s own doc.
+    /// `handle` call. This itself never persists the change — it's the
+    /// primitive startup also uses — see [`Self::switch_keymap`] for the
+    /// one every user-initiated switch goes through instead.
     ///
     /// Under `Keymap::Vim` the grid's inline editor and the formula bar
     /// (both of which edit through `CellGrid::handle`) run on
@@ -765,6 +775,24 @@ impl CalcApp {
         };
         self.grid_state.keymap_edit = KeymapEditSlot::default();
         self.vim_insert_pending = self.grid.editing.is_some();
+    }
+
+    /// Switch this session's active [`Keymap`] *and* persist it as the
+    /// next session's startup default — what every user-initiated
+    /// switch calls: `run_command_id`'s own `menu::KEYMAP_TOGGLE` arm
+    /// (the View menu item and the command palette, both that one
+    /// command id) and `CmdLine::SetKeymap` (`:set keymap=`/`:set
+    /// km=`). Calls [`Self::set_keymap`] and then
+    /// [`keymap::save_keymap_setting`] at [`Self::keymap_setting_path`]
+    /// — a no-op write when that's `None` (`Self::new`'s own default,
+    /// and every unit test that never opts in), and never allowed to
+    /// stop the switch or panic on a write failure (an unwritable path,
+    /// a read-only config directory): see that function's own doc.
+    /// Startup itself calls `set_keymap` directly, so applying the
+    /// saved setting never writes the file straight back.
+    fn switch_keymap(&mut self, keymap: Keymap) {
+        self.set_keymap(keymap);
+        keymap::save_keymap_setting(self.keymap_setting_path.as_deref(), keymap);
     }
 
     /// Feeds the grid's vim session the `i` that [`Self::vim_insert_pending`]
@@ -807,6 +835,17 @@ impl CalcApp {
     /// `setup`/`handle` call.
     pub fn load_keymap_setting(path: Option<&std::path::Path>) -> Keymap {
         keymap::load_keymap_setting(path)
+    }
+
+    /// Where [`Self::switch_keymap`] persists the startup [`Keymap`] —
+    /// `None` (`Self::new`'s own default) disables persistence entirely,
+    /// the same "explicit opt-in" shape as
+    /// [`Self::set_user_mappings_path`]. Each of this workspace's four
+    /// binaries calls this once at startup with
+    /// [`Self::default_keymap_setting_path`], the same path it passed
+    /// to [`Self::load_keymap_setting`].
+    pub fn set_keymap_setting_path(&mut self, path: Option<std::path::PathBuf>) {
+        self.keymap_setting_path = path;
     }
 
     /// Replace the whole user key-mapping table (`:map`/`:unmap`, issue
@@ -4683,10 +4722,9 @@ impl CalcApp {
     /// test that never opts in). Called after every successful `:map`/
     /// `:unmap`, not just at startup: editing the table *is* the user's
     /// save action, the same reasoning `crate::file_backstage::
-    /// record_recent` already follows for "Recent", unlike `crate::
-    /// keymap`'s own session-only runtime switch (see that module's own
-    /// doc for why *that* one waits for a Settings surface this crate
-    /// doesn't have yet).
+    /// record_recent` already follows for "Recent" — and the same
+    /// "switch is persisted immediately" shape `Self::switch_keymap`
+    /// follows for `crate::keymap`'s own settings file.
     fn persist_user_mappings(&self) {
         user_keymaps::save_user_mappings(self.user_mappings_path.as_deref(), &self.mappings);
     }
@@ -4889,8 +4927,10 @@ impl CalcApp {
             }
             CmdLine::Undo => self.vim_undo_redo(true),
             CmdLine::Redo => self.vim_undo_redo(false),
-            // Runtime-only, like `keymap.toggle`: never persisted.
-            CmdLine::SetKeymap(keymap) => self.keymap = keymap,
+            // A user-initiated switch, like `keymap.toggle`:
+            // `switch_keymap` persists it as the next session's startup
+            // default too.
+            CmdLine::SetKeymap(keymap) => self.switch_keymap(keymap),
             CmdLine::Map(args) => return self.run_map_command(&args, backend),
             CmdLine::Unmap(args) => return self.run_unmap_command(&args, backend),
             CmdLine::Command(id) => return self.run_command_id(&id, backend),
@@ -7227,11 +7267,11 @@ impl CalcApp {
             self.refresh(backend);
             return Reaction::Redraw;
         }
-        // Runtime-only: this never calls `keymap::save_keymap_setting`,
-        // so toggling here changes only this session, never what the
-        // next one starts in.
+        // A user-initiated switch (the View menu item and the command
+        // palette both resolve to this one command id): `switch_keymap`
+        // persists it as the next session's startup default too.
         if id_str == menu::KEYMAP_TOGGLE {
-            self.set_keymap(self.keymap.toggled());
+            self.switch_keymap(self.keymap.toggled());
             self.refresh(backend);
             return Reaction::Redraw;
         }
@@ -9002,6 +9042,154 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A scratch `keymap_setting_path` for the tests below — same shape
+    /// as `crate::keymap`'s own `scratch_path` test helper, just local
+    /// to this module.
+    fn scratch_keymap_setting_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "quadracalc-app-keymap-{name}-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    /// Toggling the keymap (`menu::KEYMAP_TOGGLE`, run by both the View
+    /// menu item and the command palette) persists the choice through
+    /// `CalcApp::switch_keymap`, not just in this session's own memory:
+    /// a fresh `CalcApp` built from the same `keymap_setting_path`
+    /// starts in whatever this session last toggled to, and toggling
+    /// back changes the *next* session's startup default too.
+    #[test]
+    fn keymap_toggle_persists_the_setting_for_the_next_session() {
+        let path = scratch_keymap_setting_path("toggle");
+        let mut app = CalcApp::new();
+        app.set_keymap_setting_path(Some(path.clone()));
+        let mut b = backend();
+        app.setup(&mut b);
+        assert_eq!(app.view().keymap, Keymap::Excel, "Excel is the default");
+
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert_eq!(app.view().keymap, Keymap::Vim);
+
+        let mut next = CalcApp::new();
+        next.set_keymap(CalcApp::load_keymap_setting(Some(&path)));
+        assert_eq!(
+            next.keymap,
+            Keymap::Vim,
+            "a fresh session should start in whatever was last toggled to"
+        );
+
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert_eq!(app.view().keymap, Keymap::Excel);
+
+        let mut last = CalcApp::new();
+        last.set_keymap(CalcApp::load_keymap_setting(Some(&path)));
+        assert_eq!(
+            last.keymap,
+            Keymap::Excel,
+            "toggling back should persist too, not just the first toggle"
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The same round trip as `keymap_toggle_persists_the_setting_for_
+    /// the_next_session`, but driven by `:set keymap=` instead of
+    /// `keymap.toggle` — the bug `CmdLine::SetKeymap` used to have by
+    /// assigning `self.keymap` directly instead of going through
+    /// `CalcApp::switch_keymap` meant this path never persisted at all.
+    #[test]
+    fn set_keymap_command_persists_the_setting_for_the_next_session() {
+        let path = scratch_keymap_setting_path("set-keymap");
+        let mut app = CalcApp::new();
+        app.set_keymap_setting_path(Some(path.clone()));
+        let mut b = backend();
+        app.setup(&mut b);
+
+        app.vim_execute_line("set keymap=vim", &mut b);
+        assert_eq!(app.keymap, Keymap::Vim);
+        let mut next = CalcApp::new();
+        next.set_keymap(CalcApp::load_keymap_setting(Some(&path)));
+        assert_eq!(next.keymap, Keymap::Vim);
+
+        app.vim_execute_line("set keymap=excel", &mut b);
+        assert_eq!(app.keymap, Keymap::Excel);
+        let mut last = CalcApp::new();
+        last.set_keymap(CalcApp::load_keymap_setting(Some(&path)));
+        assert_eq!(last.keymap, Keymap::Excel);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `:set keymap=excel` switches `CellGrid::edit_keymap` too, not
+    /// just `CalcApp::keymap` — the same bug the test above covers for
+    /// persistence. With the cell editor's vim keymap cleared, a plain
+    /// letter key starts typing into the cell the way Excel's own
+    /// keymap always has, instead of moving the cursor the way vim's
+    /// `h` would (see `excel_keymap_still_types_letters_into_the_cell`
+    /// and the vim-motion test right above it).
+    #[test]
+    fn set_keymap_excel_also_clears_the_cell_editors_vim_keymap() {
+        let (mut app, mut b) = vim_app();
+        vim_ex(&mut app, &mut b, "set keymap=excel");
+        assert_eq!(app.keymap, Keymap::Excel);
+        assert!(
+            app.grid.edit_keymap.is_none(),
+            ":set keymap=excel must clear the cell editor's vim keymap too"
+        );
+
+        vim_keys(&mut app, &mut b, "h");
+        assert!(
+            app.grid.editing.is_some(),
+            "Excel's own keymap starts typing on a plain letter key, \
+             where vim's `h` would just move the cursor"
+        );
+    }
+
+    /// With no `keymap_setting_path` configured (`CalcApp::new`'s own
+    /// default), switching still works — it just has nothing to persist
+    /// to, the same "store disabled" no-op `keymap::save_keymap_setting`
+    /// already covers on its own.
+    #[test]
+    fn switching_with_no_keymap_setting_path_still_switches() {
+        let mut app = CalcApp::new();
+        let mut b = backend();
+        app.setup(&mut b);
+
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert_eq!(
+            app.view().keymap,
+            Keymap::Vim,
+            "the switch itself must still happen with no path configured"
+        );
+    }
+
+    /// A write failure (here, a path that's a directory rather than a
+    /// file, so `std::fs::write` always fails) must not stop the switch
+    /// or crash the app.
+    #[test]
+    fn switching_with_an_unwritable_keymap_setting_path_still_switches() {
+        let path = scratch_keymap_setting_path("unwritable");
+        std::fs::create_dir_all(&path).unwrap();
+
+        let mut app = CalcApp::new();
+        app.set_keymap_setting_path(Some(path.clone()));
+        let mut b = backend();
+        app.setup(&mut b);
+
+        app.run_command_id(menu::KEYMAP_TOGGLE, &mut b);
+        assert_eq!(
+            app.view().keymap,
+            Keymap::Vim,
+            "a write failure must not stop the switch"
+        );
+
+        let _ = std::fs::remove_dir_all(&path);
+    }
+
     /// A `CalcApp` on the sample workbook with the vim keymap active.
     fn vim_app() -> (CalcApp, TuiBackend) {
         let mut app = CalcApp::with_sample().unwrap();
@@ -10290,8 +10478,9 @@ mod tests {
 
     /// `:map`/`:unmap` persist to `CalcApp::user_mappings_path`
     /// immediately, the same "editing the table is the save action"
-    /// reasoning `crate::user_keymaps`'s own module doc gives — unlike
-    /// `crate::keymap`'s session-only runtime switch.
+    /// reasoning `crate::user_keymaps`'s own module doc gives — the
+    /// same immediacy `CalcApp::switch_keymap` follows for its own
+    /// settings file.
     #[test]
     fn map_and_unmap_persist_immediately() {
         let (mut app, mut b) = vim_app();

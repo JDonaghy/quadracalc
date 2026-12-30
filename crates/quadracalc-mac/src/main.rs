@@ -49,10 +49,14 @@ fn main() -> std::process::ExitCode {
     app.set_recent_store_path(quadracalc_core::CalcApp::default_recent_store_path());
     // Startup keymap setting: read once here, never by `CalcApp` itself
     // — see `CalcApp::set_keymap`'s own doc for why. Default is
-    // `Keymap::Excel`.
+    // `Keymap::Excel`. Also opt into `CalcApp::switch_keymap` persisting
+    // every later switch (the View menu item, the command palette and
+    // `:set keymap=`) right back to the same path.
+    let keymap_setting_path = quadracalc_core::CalcApp::default_keymap_setting_path();
     app.set_keymap(quadracalc_core::CalcApp::load_keymap_setting(
-        quadracalc_core::CalcApp::default_keymap_setting_path().as_deref(),
+        keymap_setting_path.as_deref(),
     ));
+    app.set_keymap_setting_path(keymap_setting_path);
     // User key mappings (`:map`/`:unmap`, issue #140): read once here,
     // then opt into `:map`/`:unmap` persisting every change right back
     // to the same path — see `CalcApp::set_user_mappings_path`'s own

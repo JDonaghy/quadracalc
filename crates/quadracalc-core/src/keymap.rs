@@ -13,24 +13,25 @@
 //! runtime switch: [`default_keymap_setting_path`] names a small JSON
 //! file under this app's own config directory, [`load_keymap_setting`]
 //! reads it (`Keymap::Excel` on anything missing or unreadable), and
-//! `save_keymap_setting` writes it. Both mirror
+//! [`save_keymap_setting`] writes it. Both mirror
 //! `crate::file_backstage::default_recent_store_path`/`load_recent`/
 //! `record_recent`'s own shape, including the same "explicit opt-in"
 //! reasoning: `CalcApp::new` has no way to tell a real binary's `main()`
 //! apart from a unit test's, so it never touches this file itself —
 //! each binary's own `main()` reads it once at startup through
 //! [`crate::CalcApp::default_keymap_setting_path`] and
-//! [`crate::CalcApp::set_keymap`]. `CalcApp::run_command_id`'s own
-//! `keymap.toggle` arm (the runtime toggle) only ever flips the
-//! in-memory `Keymap` — it never calls `save_keymap_setting`, so
-//! toggling a session changes only that session, never what the *next*
-//! one starts in.
+//! [`crate::CalcApp::set_keymap`], and opts into persistence through
+//! [`crate::CalcApp::set_keymap_setting_path`]. Every user-initiated
+//! switch — the View menu item and the command palette (both
+//! `keymap.toggle`) and `:set keymap=`/`:set km=` — goes through
+//! `CalcApp::switch_keymap`, which calls `CalcApp::set_keymap` and then
+//! `save_keymap_setting`, so it changes what the *next* session starts
+//! in too. Applying the saved setting at startup calls `set_keymap`
+//! directly and never writes the file back.
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Which keyboard layer a session is driving. `Excel` is this app's own
 /// default (`Default` impl below, and [`load_keymap_setting`]'s
@@ -43,7 +44,6 @@ pub enum Keymap {
 }
 
 impl Keymap {
-    #[cfg(test)]
     fn as_json_str(self) -> &'static str {
         match self {
             Keymap::Excel => "excel",
@@ -108,15 +108,14 @@ pub fn load_keymap_setting(path: Option<&Path>) -> Keymap {
 
 /// Persist `keymap` as the startup default at `path` — a no-op when
 /// `path` is `None`, matching `file_backstage::record_recent`'s own
-/// "MRU disabled" shape. `cfg(test)`-only: no production code path
-/// writes this file yet — `CalcApp::run_command_id`'s own
-/// `keymap.toggle` arm is deliberately session-only (this module's own
-/// top doc), and there's no Settings surface in this crate yet to
-/// write the startup default through — so this exists only to drive
-/// [`load_keymap_setting`]'s own round-trip test and the restart-style
-/// test in `app.rs` directly. A real writer arrives with whatever
-/// Settings UI first needs to change the startup default, not before.
-#[cfg(test)]
+/// "store disabled" shape. Called by `CalcApp::switch_keymap` after
+/// every user-initiated switch (the View menu item and the command
+/// palette's `keymap.toggle`, and `:set keymap=`/`:set km=`), never by
+/// `CalcApp::set_keymap` itself, so applying the saved setting at
+/// startup never writes it back. A failed write (an unwritable path, a
+/// missing parent directory that can't be created) is silently
+/// swallowed, same as `file_backstage::record_recent`: it must never
+/// stop the switch or crash the app.
 pub(crate) fn save_keymap_setting(path: Option<&Path>, keymap: Keymap) {
     let Some(path) = path else {
         return;

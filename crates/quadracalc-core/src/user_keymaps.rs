@@ -226,8 +226,8 @@ pub(crate) fn load_user_mappings(path: Option<&Path>) -> MappingTable {
 /// Called once after every successful `:map`/`:unmap`
 /// (`CalcApp::run_map_command`/`run_unmap_command`), not just at
 /// startup, since editing the table *is* the user's own save action —
-/// unlike `crate::keymap`'s session-only runtime switch, there's no
-/// separate "commit this as the new default" step to wait for.
+/// the same immediate-save shape `CalcApp::switch_keymap` follows for
+/// `crate::keymap`'s own settings file, just with its own path.
 pub(crate) fn save_user_mappings(path: Option<&Path>, table: &MappingTable) {
     let Some(path) = path else {
         return;
