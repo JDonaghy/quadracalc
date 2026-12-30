@@ -195,6 +195,10 @@ pub struct CalcApp {
     /// from the engine's own command catalog every `refresh`, so e.g.
     /// "Undo" greys out the moment there's nothing left to undo.
     app_menu: AppMenu,
+    /// Every menu, as `menu::menus_for` last built them. `app_menu` holds a
+    /// reduced copy while the ribbon shows in an in-window bar; the native
+    /// bar reduces from this one so a stale reduction is never reduced twice.
+    full_menus: Vec<quadraui::MenuDef>,
     /// [`AppMenu`]'s own [`Interactive::State`] — the open dropdown's
     /// type-ahead buffer.
     app_menu_state: AppMenuState,
@@ -679,9 +683,11 @@ impl CalcApp {
         grid.row_count = ROW_COUNT;
         grid.col_count = COL_COUNT;
         grid.has_focus = true;
-        let app_menu = AppMenu::new(WidgetId::new("quadracalc-menu"), menu::menus(&session));
+        let full_menus = menu::menus(&session);
+        let app_menu = AppMenu::new(WidgetId::new("quadracalc-menu"), full_menus.clone());
         Self {
             session,
+            full_menus,
             grid,
             grid_state: CellGridState::default(),
             error: None,
@@ -2586,6 +2592,7 @@ impl CalcApp {
         // what #176 removes. Hide the ribbon (or fall to the TUI's
         // Hidden tier) and the full bar is back, so menus stay the floor.
         // A native bar is reduced at paint time instead.
+        self.full_menus = menus.clone();
         if ribbon_visible && !Self::native_menu_bar(backend) {
             menus = menu::native_menus(&menus);
         }
@@ -3078,7 +3085,7 @@ impl AppLogic for CalcApp {
             // The OS bar gets only File/Edit/View: the ribbon's own tab
             // strip already carries Home/Insert/Formulas/Data.
             let mut bar = self.app_menu.build_menu_bar();
-            let native = menu::native_menus(&self.app_menu.menus);
+            let native = menu::native_menus(&self.full_menus);
             bar.items = native
                 .into_iter()
                 .map(|m| quadraui::MenuBarItem {
