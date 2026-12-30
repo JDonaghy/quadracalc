@@ -82,3 +82,30 @@ fn the_palette_reaches_every_command_at_every_tier() {
         );
     }
 }
+
+/// #176: with the ribbon showing, the in-window menu bar is File/Edit/View
+/// and the tab strip carries Home/Insert/Formulas/Data, so each name is on
+/// screen once. With the ribbon hidden the full menu bar is back.
+/// TUI-only: it counts words on the character grid (the native bar paints
+/// outside the window, and pixel drivers may wrap the labels differently).
+#[test]
+fn menu_bar_and_tab_strip_do_not_repeat_each_other() {
+    let mut shown = TuiDriver::new(CalcApp::new(), 110, 24);
+    for tab in ["Insert", "Formulas", "Data"] {
+        assert_eq!(
+            shown.inventory().count(tab),
+            1,
+            "{tab} should appear once (ribbon tab) with the ribbon showing"
+        );
+    }
+    assert!(shown.screen_has("File") && shown.screen_has("View"));
+
+    let mut hidden = TuiDriver::new(CalcApp::new(), 70, 24);
+    for tab in ["Insert", "Formulas", "Data", "File", "View"] {
+        assert_eq!(
+            hidden.inventory().count(tab),
+            1,
+            "{tab} should appear once (menu bar) with the ribbon hidden"
+        );
+    }
+}

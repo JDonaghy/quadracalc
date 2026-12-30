@@ -1358,6 +1358,9 @@ pub fn f2_left_arrow_moves_caret_not_cell<D: ConformanceDriver>(d: &mut D) {
 /// bar's "Enter"/"Edit" indicator disappears once the edit commits.
 /// Needs a blank `CalcApp::new()` as its fixture.
 pub fn typing_then_arrow_still_commits_and_moves<D: ConformanceDriver>(d: &mut D) {
+    // The in-window menu bar can carry an "Edit" menu of its own, so the
+    // mode segment's "Edit" is judged against what was on screen before.
+    let edit_before = d.inventory().count("Edit");
     d.type_text("5");
     // Two occurrences of "Enter", not just `screen_has`'s one-or-more:
     // the Edit-mode hint line always reads "Enter commit · Esc cancel
@@ -1378,7 +1381,7 @@ pub fn typing_then_arrow_still_commits_and_moves<D: ConformanceDriver>(d: &mut D
         "Right should have committed and moved the cursor on to B1"
     );
     assert!(
-        !d.screen_has("Enter") && !d.screen_has("Edit"),
+        !d.screen_has("Enter") && d.inventory().count("Edit") == edit_before,
         "the status bar's Enter/Edit indicator should disappear once the edit commits"
     );
 }

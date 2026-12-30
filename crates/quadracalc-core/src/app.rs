@@ -1626,6 +1626,13 @@ impl CalcApp {
         self.dispatch_to_grid(routed, &layout, backend)
     }
 
+    /// Forces the ribbon on or off, as View › Ribbon does. With it off the
+    /// in-window menu bar carries every menu (Home, Insert, Formulas, Data
+    /// as well as File/Edit/View): the floor a small terminal falls to.
+    pub fn set_ribbon_visible(&mut self, visible: bool) {
+        self.ribbon_visible = Some(visible);
+    }
+
     pub fn view(&self) -> &View {
         &self.view
     }
@@ -2566,13 +2573,23 @@ impl CalcApp {
         // greys out the instant there's nothing left to undo. Cheap
         // enough to rebuild every refresh (same cost the palette already
         // pays every time it opens) rather than tracking what changed.
-        self.app_menu.set_menus(menu::menus_for(
+        let mut menus = menu::menus_for(
             &self.session,
             self.striped,
             self.nerd_font_glyphs,
             ribbon_visible,
             self.keymap == Keymap::Vim,
-        ));
+        );
+        // An in-window bar under a visible ribbon carries only
+        // File/Edit/View: the ribbon's tab strip already lists
+        // Home/Insert/Formulas/Data, and two rows of the same names is
+        // what #176 removes. Hide the ribbon (or fall to the TUI's
+        // Hidden tier) and the full bar is back, so menus stay the floor.
+        // A native bar is reduced at paint time instead.
+        if ribbon_visible && !Self::native_menu_bar(backend) {
+            menus = menu::native_menus(&menus);
+        }
+        self.app_menu.set_menus(menus);
         // Rebuilt unconditionally, same as `app_menu` just above — see
         // `View::ribbon_tabs`'s own doc for why this doesn't gate on
         // `ribbon_visible`.
