@@ -560,7 +560,7 @@ fn tui_disabled_ribbon_button_refuses_to_run() {
 /// itself.
 #[test]
 fn tui_ribbon_group_paints_a_boxed_caption() {
-    let mut driver = TuiDriver::new(CalcApp::new(), 2500, 20);
+    let mut driver = TuiDriver::new(CalcApp::new(), 2500, 24);
     scenarios::ribbon_group_paints_a_boxed_caption(&mut driver);
 }
 
