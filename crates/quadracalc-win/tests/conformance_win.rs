@@ -493,6 +493,7 @@ fn menus_floor() -> CalcApp {
     let mut app = CalcApp::new();
     app.set_ribbon_visible(false);
     app
+}
 
 #[test]
 fn win_title_bar_icon_row_undoes_an_edit() {
