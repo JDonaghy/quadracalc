@@ -70,13 +70,13 @@ fn win_open_menu_and_quit() {
 
 #[test]
 fn win_open_formulas_menu_opens_function_picker() {
-    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    let mut driver = WinDriver::new(menus_floor(), W, H);
     scenarios::open_formulas_menu_opens_function_picker(&mut driver);
 }
 
 #[test]
 fn win_home_menu_has_grouped_submenus_with_shortcut_hints() {
-    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    let mut driver = WinDriver::new(menus_floor(), W, H);
     scenarios::home_menu_has_grouped_submenus_with_shortcut_hints(&mut driver);
 }
 
@@ -105,7 +105,7 @@ fn win_click_a_format_picker_choice() {
 
 #[test]
 fn win_palette_chord_closes_an_open_menu() {
-    let mut driver = WinDriver::new(CalcApp::new(), W, H);
+    let mut driver = WinDriver::new(menus_floor(), W, H);
     scenarios::palette_chord_closes_an_open_menu(&mut driver);
 }
 
@@ -484,4 +484,13 @@ fn win_vim_formula_bar_click_at_caret_types_no_stray_i() {
 fn win_ribbon_overflow_lists_the_groups_that_do_not_fit() {
     let mut driver = WinDriver::new(CalcApp::new(), W, H);
     scenarios::ribbon_overflow_lists_the_groups_that_do_not_fit(&mut driver);
+}
+
+/// A blank app with the ribbon off, so the in-window menu bar carries every
+/// menu. These scenarios drive the menus themselves; with the ribbon showing
+/// the bar is File/Edit/View and the rest live on the ribbon's tabs.
+fn menus_floor() -> CalcApp {
+    let mut app = CalcApp::new();
+    app.set_ribbon_visible(false);
+    app
 }
