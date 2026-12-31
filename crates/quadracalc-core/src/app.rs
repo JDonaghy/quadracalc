@@ -69,6 +69,7 @@ use crate::search::{self, ResultsList, SearchQuery};
 use crate::sheet_view::SheetView;
 use crate::sheets;
 use crate::sidebar::{self, Sidebar};
+use crate::titlebar;
 use crate::ui_requests;
 use crate::user_keymaps::{
     self, BufferOutcome, KeymapsBuffer, MapMode, MappingTable, Resolution, Rhs,
@@ -221,6 +222,11 @@ pub struct CalcApp {
     /// What View › Nerd Font Glyphs last set; `None` until the user
     /// toggles it, so the backend-shaped default applies.
     nerd_font_override: Option<bool>,
+    /// Whether the window was created with a client-side title bar (macOS
+    /// `RunConfig::with_client_side_titlebar`): the app then owns the top
+    /// row beside the traffic lights and paints its quick-access icon
+    /// row there (`crate::titlebar`). Set once by the binary.
+    client_titlebar: bool,
     /// Whether the ribbon (`crate::ribbon` builds its view tree; nothing
     /// paints it yet) should show expanded, from `menu::RIBBON_VISIBLE`
     /// (View › Ribbon). `None` until the user explicitly toggles it —
@@ -572,6 +578,10 @@ pub struct View {
     /// currently visible, the same "cheap enough to always pay for" call
     /// the menu bar already makes.
     pub ribbon_tabs: Vec<crate::ribbon::RibbonTabView>,
+    /// The window title (`Self::window_title`) the title row paints.
+    pub title: String,
+    /// Which of the title row's buttons the engine currently allows.
+    pub title_availability: crate::titlebar::Availability,
     /// Whether a keyboard point-mode session (`crate::point_mode`) is
     /// live this frame — the status bar's "Point" word, shown alongside
     /// (not instead of) its own Enter/Edit indicator, since point mode
@@ -710,6 +720,7 @@ impl CalcApp {
             striped: true,
             nerd_font_glyphs: false,
             nerd_font_override: None,
+            client_titlebar: false,
             ribbon_visible: None,
             keymap: Keymap::default(),
             keymap_setting_path: None,
@@ -781,6 +792,14 @@ impl CalcApp {
     /// `quadraui`'s single-line vim `Keymap` (`CellGrid::edit_keymap`).
     /// Switching drops any live keymap session, so an edit in progress
     /// carries on under the new keymap from its current text and caret.
+    /// Tells the app its window has a client-side title bar, so it
+    /// reserves the title row and paints the quick-access icon row there
+    /// (a no-op on a terminal, which has no such row). Called once by a
+    /// binary that opened its window with the matching `RunConfig`.
+    pub fn set_client_titlebar(&mut self, enabled: bool) {
+        self.client_titlebar = enabled;
+    }
+
     pub fn set_keymap(&mut self, keymap: Keymap) {
         self.keymap = keymap;
         self.grid.edit_keymap = match keymap {
@@ -1656,16 +1675,57 @@ impl CalcApp {
     /// `resolve_bar_height` (the same metric `quadraui`'s own
     /// `AppMenu` example uses: a fixed in-canvas height on a pixel
     /// backend, one cell on TUI).
-    fn menu_bar_rect(backend: &dyn Backend) -> Rect {
+    fn menu_bar_rect(&self, backend: &dyn Backend) -> Rect {
         let vp = backend.viewport();
+        let top = self.title_band_height(backend).min(vp.height);
         // A native OS menu bar paints outside the window, so it takes no
         // row of ours — one shared predicate, so layout, the ribbon's
         // own offset and hit-testing can't disagree.
         if Self::native_menu_bar(backend) {
-            return Rect::new(0.0, 0.0, vp.width, 0.0);
+            return Rect::new(0.0, top, vp.width, 0.0);
         }
-        let h = resolve_bar_height(backend.chrome_line_height()).min(vp.height);
-        Rect::new(0.0, 0.0, vp.width, h)
+        let h = resolve_bar_height(backend.chrome_line_height()).min(vp.height - top);
+        Rect::new(0.0, top, vp.width, h)
+    }
+
+    /// Height of the title row a client-side title bar reserves above
+    /// every other band: tall enough to clear the traffic lights the
+    /// backend reports (`titlebar_control_inset`), or a standard 34 when
+    /// it reports none. Zero on a terminal and for a native title bar.
+    fn title_band_height(&self, backend: &dyn Backend) -> f32 {
+        if !self.client_titlebar || Self::is_tui_shaped(backend) {
+            return 0.0;
+        }
+        let inset = backend.titlebar_control_inset();
+        let h = if inset.height > 0.0 {
+            inset.height + 8.0
+        } else {
+            34.0
+        };
+        h.min(backend.viewport().height)
+    }
+
+    /// The title row's quick-access toolbar rect: right of the traffic
+    /// lights, full height of the title band. `None` without a title band.
+    fn title_toolbar_rect(&self, backend: &dyn Backend) -> Option<Rect> {
+        let band_h = self.title_band_height(backend);
+        if band_h <= 0.0 {
+            return None;
+        }
+        let vp = backend.viewport();
+        let x = backend.titlebar_control_inset().width + 8.0;
+        Some(Rect::new(x, 0.0, (vp.width - x - 8.0).max(0.0), band_h))
+    }
+
+    /// Everything above the ribbon: the title row plus an in-window menu bar.
+    fn top_chrome_height(&self, backend: &dyn Backend) -> f32 {
+        let menu = self.menu_bar_rect(backend);
+        menu.y + menu.height
+    }
+
+    /// Height of all chrome above the formula bar: top chrome plus ribbon.
+    fn chrome_above_grid(&self, backend: &dyn Backend) -> f32 {
+        self.top_chrome_height(backend) + self.ribbon_bar_height(backend)
     }
 
     /// The name box's width: room for a range like `D11:D22` plus the
@@ -1712,10 +1772,10 @@ impl CalcApp {
     /// paint) and `handle` (to hit-test and to size the grid
     /// controller's own layout), so the two can never disagree on where
     /// each band sits.
-    fn bands(backend: &dyn Backend, ribbon_h: f32) -> Bands {
+    fn bands(backend: &dyn Backend, above_h: f32) -> Bands {
         let vp = backend.viewport();
         let lh = backend.line_height().max(1.0);
-        let offset = (Self::menu_bar_rect(backend).height + ribbon_h).min(vp.height);
+        let offset = above_h.min(vp.height);
         let b = formula_bar::bands(vp.width, (vp.height - offset).max(0.0), lh);
         Bands {
             formula: Rect::new(
@@ -1782,7 +1842,7 @@ impl CalcApp {
     /// resolved once here so `grid_rect`/`tab_bar_rect`/`render` can't
     /// disagree on how much width the sidebar actually took.
     fn content_bands(&self, backend: &dyn Backend) -> Bands {
-        let mut bands = Self::bands(backend, self.ribbon_bar_height(backend));
+        let mut bands = Self::bands(backend, self.chrome_above_grid(backend));
         if let Some(sidebar) = self.sidebar_rect(backend) {
             bands.grid.width -= sidebar.width;
         }
@@ -1820,7 +1880,7 @@ impl CalcApp {
         if !self.sidebar.is_open() {
             return None;
         }
-        let grid = Self::bands(backend, self.ribbon_bar_height(backend)).grid;
+        let grid = Self::bands(backend, self.chrome_above_grid(backend)).grid;
         let width = Self::resolve_sidebar_width(grid.width, Self::is_tui_shaped(backend));
         Some(Rect::new(
             grid.x + grid.width - width,
@@ -1845,14 +1905,14 @@ impl CalcApp {
     /// the viewport (mirrors `quadraui-gallery`'s own
     /// `PaletteDemo::popup_rect`), floored at a size the primitive can
     /// still paint a title/query row plus a few items in.
-    fn palette_rect(backend: &dyn Backend) -> Rect {
+    fn palette_rect(&self, backend: &dyn Backend) -> Rect {
         let vp = backend.viewport();
         let lh = backend.line_height().max(1.0);
         // Centered within the content area below the menu bar, not the
         // full viewport — added once the menu bar introduced a 4th
         // chrome row `bands()` already accounts for; this is the same
         // "below the bar" region.
-        let menu_h = Self::menu_bar_rect(backend).height;
+        let menu_h = self.top_chrome_height(backend);
         let content_h = (vp.height - menu_h).max(0.0);
         let w = (vp.width * 0.7).max(30.0).min(vp.width);
         let h = (content_h * 0.6).max(lh * 8.0).min(content_h);
@@ -2152,7 +2212,7 @@ impl CalcApp {
             return None;
         }
         let vp = backend.viewport();
-        let menu_h = Self::menu_bar_rect(backend).height;
+        let menu_h = self.top_chrome_height(backend);
         let row_h = resolve_bar_height(backend.chrome_line_height());
         let tabs = Rect::new(0.0, menu_h, vp.width, row_h);
         let toolbar = Rect::new(
@@ -2601,12 +2661,26 @@ impl CalcApp {
         // `View::ribbon_tabs`'s own doc for why this doesn't gate on
         // `ribbon_visible`.
         let ribbon_tabs = ribbon::ribbon_tabs(&self.session);
+        let title = self
+            .session
+            .doc()
+            .map(|doc| Self::window_title(&doc.display_title(), doc.is_dirty()))
+            .unwrap_or_default();
+        let enabled = |id: &str| {
+            gridcraft_engine::find_command(id).is_none_or(|spec| spec.info(&self.session).enabled)
+        };
+        let title_availability = titlebar::Availability {
+            undo: enabled("edit.undo"),
+            redo: enabled("edit.redo"),
+        };
 
         self.view = View {
             grid: Some(grid),
             tab_bar: Some(tab_bar),
             charts,
             ribbon_tabs,
+            title,
+            title_availability,
             sidebar_names,
             selection_label,
             selection_stats,
@@ -3024,7 +3098,7 @@ impl AppLogic for CalcApp {
         // back-to-front push order for every other overlay surface.
         if let Some(palette) = &self.palette {
             layout.push(Surface::Widget {
-                rect: Self::palette_rect(backend),
+                rect: self.palette_rect(backend),
                 widget: Box::new(palette.palette()),
             });
         }
@@ -3052,7 +3126,7 @@ impl AppLogic for CalcApp {
         // same primitive over a different list.
         if let Some(picker) = &self.function_picker {
             layout.push(Surface::Widget {
-                rect: Self::palette_rect(backend),
+                rect: self.palette_rect(backend),
                 widget: Box::new(picker.palette()),
             });
         }
@@ -3070,7 +3144,17 @@ impl AppLogic for CalcApp {
                 widget: Box::new(search::results_list_view(results)),
             });
         }
-        let menu_bar_rect = Self::menu_bar_rect(backend);
+        if let Some(rect) = self.title_toolbar_rect(backend) {
+            layout.push(Surface::Widget {
+                rect,
+                widget: Box::new(titlebar::toolbar(
+                    &self.view.title,
+                    self.nerd_font_glyphs,
+                    self.view.title_availability,
+                )),
+            });
+        }
+        let menu_bar_rect = self.menu_bar_rect(backend);
         // `AppMenu::build_menu_bar()` returns the bar's full declarative
         // descriptor — every item, each carrying its *entire* submenu
         // tree regardless of whether a dropdown is actually open — so
@@ -3509,7 +3593,7 @@ impl AppLogic for CalcApp {
         // same guard) — clicking chrome while editing is a no-op here,
         // not a commit-then-proceed.
         if self.grid.editing.is_none() && !self.formula_focused {
-            let menu_bar_rect = Self::menu_bar_rect(backend);
+            let menu_bar_rect = self.menu_bar_rect(backend);
             match self.app_menu.handle_ui_event(
                 &mut self.app_menu_state,
                 &event,
@@ -3554,6 +3638,36 @@ impl AppLogic for CalcApp {
                 }
                 Handled::Ignored => {}
             }
+        }
+        // A click on one of the title row's icon buttons, same guards as
+        // the ribbon below; a catalog id runs through `run_command_id`
+        // like a ribbon button, and the palette button opens the palette.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && let UiEvent::MouseDown {
+                button: MouseButton::Left,
+                position,
+                ..
+            } = &event
+            && let Some(rect) = self.title_toolbar_rect(backend)
+            && rect.contains(*position)
+        {
+            let bar = titlebar::toolbar(
+                &self.view.title,
+                self.nerd_font_glyphs,
+                self.view.title_availability,
+            );
+            let hit = backend
+                .layout_primitive(rect, &bar)
+                .hit_test(position.x - rect.x, position.y - rect.y);
+            if let ToolbarHit::Button(id) = hit {
+                return if id.as_str() == titlebar::PALETTE_ID {
+                    self.open_palette(None, backend)
+                } else {
+                    self.run_command_id(id.as_str(), backend)
+                };
+            }
+            return Reaction::Redraw;
         }
         // A click on the ribbon — guarded "outside an active edit" like
         // the menu bar's own click handling just above, since the
@@ -3827,7 +3941,7 @@ impl AppLogic for CalcApp {
             ..
         } = &event
             && Self::split_formula_band(
-                Self::bands(backend, self.ribbon_bar_height(backend)).formula,
+                Self::bands(backend, self.chrome_above_grid(backend)).formula,
                 Self::name_box_width(backend),
             )
             .1
@@ -6959,7 +7073,7 @@ impl CalcApp {
         // next arrow splice at a stale range.
         self.point_mode = None;
         let rect = Self::split_formula_band(
-            Self::bands(backend, self.ribbon_bar_height(backend)).formula,
+            Self::bands(backend, self.chrome_above_grid(backend)).formula,
             Self::name_box_width(backend),
         )
         .1;

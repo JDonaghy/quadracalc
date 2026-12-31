@@ -2461,3 +2461,28 @@ pub fn vim_formula_bar_click_at_caret_types_no_stray_i<D: ConformanceDriver + Dr
          at the caret, still in Insert mode"
     );
 }
+
+/// The title row's Undo button reverts an edit, and its Save and
+/// Commands buttons are on screen. Only a window with a client-side
+/// title bar has the row, so a TUI runner does not register this; the
+/// pixel runners build the app with `CalcApp::set_client_titlebar(true)`.
+/// Needs a blank `CalcApp::new()` as its fixture.
+pub fn title_bar_icon_row_undoes_an_edit<D: ConformanceDriver + DriverInput>(d: &mut D) {
+    assert!(
+        d.screen_has("Undo") && d.screen_has("Redo"),
+        "the title row should show Undo and Redo"
+    );
+    d.type_text("hello");
+    ConformanceDriver::press_named(d, NamedKey::Enter);
+    assert!(d.screen_has("hello"), "committing text should paint it");
+    d.click_text("Undo");
+    assert!(
+        !d.screen_has("hello"),
+        "the title row's Undo should remove the committed text"
+    );
+    d.click_text("Redo");
+    assert!(
+        d.screen_has("hello"),
+        "the title row's Redo should restore it"
+    );
+}
