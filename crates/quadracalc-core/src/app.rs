@@ -329,6 +329,9 @@ pub struct CalcApp {
     /// highlight — see issue #98 for the keyboard-only fallback this
     /// deliberately doesn't gate on.
     ribbon_hover: ToolbarHoverTracker,
+    /// Pointer hover over the title-bar icon row (#177), same tracker the
+    /// ribbon uses.
+    title_hover: ToolbarHoverTracker,
     /// The ribbon's own keyboard cursor (issue #98) — `None` whenever
     /// the ribbon doesn't hold keyboard focus, so every mouse-driven
     /// ribbon interaction (clicking a tab or a button) and every
@@ -492,6 +495,9 @@ enum RibbonFocus {
     /// `crate::ribbon::toolbar`'s own doc), which has no
     /// `Toolbar::focused_index` slot of its own to land on.
     Button(WidgetId),
+    /// Id of a button in the title-bar icon row (`crate::titlebar`), reached
+    /// by F6 when the ribbon is hidden, or Up from the ribbon's tab strip.
+    Title(WidgetId),
 }
 
 /// The backstage's own resolved layout: the left nav rail, and the
@@ -735,6 +741,7 @@ impl CalcApp {
             bypassing_user_mappings: false,
             ribbon_active_tab: None,
             ribbon_hover: ToolbarHoverTracker::new(),
+            title_hover: ToolbarHoverTracker::new(),
             ribbon_focus: None,
             find: None,
             find_hits: Vec::new(),
@@ -2287,6 +2294,7 @@ impl CalcApp {
             Some(RibbonFocus::Button(id)) => {
                 self.handle_ribbon_button_key(id, key, modifiers, backend)
             }
+            Some(RibbonFocus::Title(id)) => self.handle_title_key(id, key, modifiers, backend),
             None => Reaction::Continue,
         }
     }
@@ -2321,6 +2329,12 @@ impl CalcApp {
                 let next = (idx + 1).min(len - 1);
                 self.ribbon_focus = Some(RibbonFocus::Tab(next));
                 self.ribbon_active_tab = self.view.ribbon_tabs.get(next).map(|t| t.tab);
+            }
+            Key::Named(NamedKey::Up) => {
+                let Some(first) = self.title_stops(backend).first().copied() else {
+                    return Reaction::Continue;
+                };
+                self.ribbon_focus = Some(RibbonFocus::Title(first));
             }
             Key::Named(NamedKey::Down) | Key::Named(NamedKey::Enter) => {
                 let first_stop = self
@@ -2435,6 +2449,90 @@ impl CalcApp {
             }
             _ => return Reaction::Continue,
         }
+        self.refresh(backend);
+        Reaction::Redraw
+    }
+
+    /// The title row as this frame draws it.
+    fn title_bar(&self) -> Toolbar {
+        titlebar::toolbar(
+            &self.view.title,
+            self.nerd_font_glyphs,
+            self.view.title_availability,
+        )
+    }
+
+    /// Enabled title-row buttons, in order: the keyboard cursor's stops.
+    /// Empty when this window has no title row.
+    fn title_stops(&self, backend: &dyn Backend) -> Vec<WidgetId> {
+        if self.title_toolbar_rect(backend).is_none() {
+            return Vec::new();
+        }
+        ribbon::focus_stops(&self.title_bar())
+    }
+
+    /// Run a title-row button: the palette button opens the palette, every
+    /// other id is a catalog command. The one path a click and Enter share.
+    fn activate_title_button(&mut self, id: WidgetId, backend: &mut dyn Backend) -> Reaction {
+        if id.as_str() == titlebar::PALETTE_ID {
+            self.ribbon_focus = None;
+            self.open_palette(None, backend)
+        } else {
+            self.run_command_id(id.as_str(), backend)
+        }
+    }
+
+    /// Keys while the cursor is in the title row: Left/Right/Tab/Shift+Tab
+    /// and Home/End move among its enabled buttons (clamped), Down drops to
+    /// the ribbon's tab strip when it shows, Enter/Space activate. F6 and
+    /// Escape are handled by `handle_ribbon_key` before this.
+    fn handle_title_key(
+        &mut self,
+        id: WidgetId,
+        key: &Key,
+        modifiers: &Modifiers,
+        backend: &mut dyn Backend,
+    ) -> Reaction {
+        let stops = self.title_stops(backend);
+        if stops.is_empty() {
+            self.ribbon_focus = None;
+            return Reaction::Redraw;
+        }
+        let pos = stops.iter().position(|&s| s == id).unwrap_or(0);
+        let last = stops.len() - 1;
+        let to = match key {
+            Key::Named(NamedKey::Left) => pos.saturating_sub(1),
+            Key::Named(NamedKey::Right) => (pos + 1).min(last),
+            Key::Named(NamedKey::Tab) if modifiers.shift => pos.saturating_sub(1),
+            Key::Named(NamedKey::Tab) => (pos + 1).min(last),
+            Key::Named(NamedKey::Home) => 0,
+            Key::Named(NamedKey::End) => last,
+            Key::Named(NamedKey::Down) => {
+                if self.ribbon_rects(backend).is_none() {
+                    return Reaction::Continue;
+                }
+                let idx = self
+                    .view
+                    .ribbon_tabs
+                    .iter()
+                    .position(|t| Some(t.tab) == self.resolved_ribbon_active_tab())
+                    .unwrap_or(0);
+                self.ribbon_focus = Some(RibbonFocus::Tab(idx));
+                self.refresh(backend);
+                return Reaction::Redraw;
+            }
+            Key::Named(NamedKey::Enter) | Key::Char(' ') => {
+                // Stops list only enabled buttons, so a button that went
+                // grey since focus landed on it (Undo with nothing left)
+                // is refused here, as it is for a click.
+                if !stops.contains(&id) {
+                    return Reaction::Continue;
+                }
+                return self.activate_title_button(id, backend);
+            }
+            _ => return Reaction::Continue,
+        };
+        self.ribbon_focus = Some(RibbonFocus::Title(stops[to]));
         self.refresh(backend);
         Reaction::Redraw
     }
@@ -3147,10 +3245,16 @@ impl AppLogic for CalcApp {
         if let Some(rect) = self.title_toolbar_rect(backend) {
             layout.push(Surface::Widget {
                 rect,
-                widget: Box::new(titlebar::toolbar(
-                    &self.view.title,
-                    self.nerd_font_glyphs,
-                    self.view.title_availability,
+                widget: Box::new(ribbon::with_highlighted_action(
+                    self.title_bar(),
+                    // Hover wins over the keyboard cursor, as on the ribbon.
+                    self.title_hover
+                        .hovered_id()
+                        .copied()
+                        .or(match self.ribbon_focus {
+                            Some(RibbonFocus::Title(id)) => Some(id),
+                            _ => None,
+                        }),
                 )),
             });
         }
@@ -3652,20 +3756,12 @@ impl AppLogic for CalcApp {
             && let Some(rect) = self.title_toolbar_rect(backend)
             && rect.contains(*position)
         {
-            let bar = titlebar::toolbar(
-                &self.view.title,
-                self.nerd_font_glyphs,
-                self.view.title_availability,
-            );
+            let bar = self.title_bar();
             let hit = backend
                 .layout_primitive(rect, &bar)
                 .hit_test(position.x - rect.x, position.y - rect.y);
             if let ToolbarHit::Button(id) = hit {
-                return if id.as_str() == titlebar::PALETTE_ID {
-                    self.open_palette(None, backend)
-                } else {
-                    self.run_command_id(id.as_str(), backend)
-                };
+                return self.activate_title_button(id, backend);
             }
             return Reaction::Redraw;
         }
@@ -3771,6 +3867,27 @@ impl AppLogic for CalcApp {
                 return Reaction::Redraw;
             }
         }
+        // Hover over the title-bar icon row (#177): same tracker and same
+        // guards as the ribbon's below, a separate instance because the row
+        // is a separate toolbar.
+        if self.grid.editing.is_none()
+            && !self.formula_focused
+            && !self.menu_dropdown_open()
+            && let UiEvent::MouseMoved { position, buttons } = &event
+            && *buttons == ButtonMask::default()
+            && let Some(rect) = self.title_toolbar_rect(backend)
+        {
+            let changed = if rect.contains(*position) {
+                let layout = backend.layout_primitive(rect, &self.title_bar()).layout;
+                self.title_hover
+                    .update(&layout, position.x - rect.x, position.y - rect.y)
+            } else {
+                self.title_hover.clear()
+            };
+            if changed {
+                return Reaction::Redraw;
+            }
+        }
         // A plain `MouseMoved` — no mouse button held, so neither a grid
         // drag (gated on `buttons.left` at `Self::dispatch_to_grid`'s own
         // match arm) nor the formula bar's own drag (gated on
@@ -3827,8 +3944,13 @@ impl AppLogic for CalcApp {
         // ribbon `Surface`s and `handle`'s own click routing already
         // agree on for "is the ribbon showing this frame", so this uses
         // it too rather than re-deriving the same fact.
-        if self.ribbon_rects(backend).is_none() {
-            self.ribbon_focus = None;
+        match self.ribbon_focus {
+            Some(RibbonFocus::Title(_)) if self.title_toolbar_rect(backend).is_none() => {
+                self.ribbon_focus = None;
+            }
+            Some(RibbonFocus::Title(_)) => {}
+            _ if self.ribbon_rects(backend).is_none() => self.ribbon_focus = None,
+            _ => {}
         }
         // F6 is this app's own entry point into the ribbon's own
         // keyboard cursor (`self.ribbon_focus`) — issue #98's "mandatory
@@ -3850,12 +3972,25 @@ impl AppLogic for CalcApp {
         if self.grid.editing.is_none()
             && !self.formula_focused
             && !self.menu_dropdown_open()
-            && self.ribbon_rects(backend).is_some()
+            && (self.ribbon_rects(backend).is_some() || self.title_toolbar_rect(backend).is_some())
             && let UiEvent::KeyPressed { key, modifiers, .. } = &event
         {
             if self.ribbon_focus.is_none()
                 && matches!(key, Key::Named(NamedKey::F(6)))
                 && *modifiers == Modifiers::default()
+                && self.ribbon_rects(backend).is_none()
+            {
+                // Ribbon hidden: F6 goes straight to the title row, if any.
+                if let Some(first) = self.title_stops(backend).first().copied() {
+                    self.ribbon_focus = Some(RibbonFocus::Title(first));
+                    self.refresh(backend);
+                    return Reaction::Redraw;
+                }
+            }
+            if self.ribbon_focus.is_none()
+                && matches!(key, Key::Named(NamedKey::F(6)))
+                && *modifiers == Modifiers::default()
+                && self.ribbon_rects(backend).is_some()
             {
                 let idx = self
                     .view

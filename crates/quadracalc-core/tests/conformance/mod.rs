@@ -2486,3 +2486,51 @@ pub fn title_bar_icon_row_undoes_an_edit<D: ConformanceDriver + DriverInput>(d: 
         "the title row's Redo should restore it"
     );
 }
+
+/// #177: the title row is reachable with no mouse. With the ribbon showing,
+/// F6 lands on its tab strip, Up goes to the title row's first button
+/// (Save), Right moves to Undo, Enter runs it. Like the click scenario this
+/// needs a client-side title bar, so a TUI runner does not register it.
+/// Needs a blank `CalcApp::new()` as its fixture.
+pub fn title_bar_keyboard_reaches_undo<D: ConformanceDriver>(d: &mut D) {
+    d.type_text("hello");
+    d.press_named(NamedKey::Enter);
+    assert!(d.screen_has("hello"), "committing text should paint it");
+    d.press_named(NamedKey::F(6));
+    d.press_named(NamedKey::Up);
+    d.press_named(NamedKey::Right);
+    d.press_named(NamedKey::Enter);
+    assert!(
+        !d.screen_has("hello"),
+        "F6, Up, Right, Enter should run the title row's Undo"
+    );
+    d.press_named(NamedKey::Escape);
+    d.type_text("again");
+    assert!(
+        d.screen_has("again"),
+        "Escape should hand the keyboard back to the grid"
+    );
+}
+
+/// #177: pointing at a title-row button repaints once to highlight it, and a
+/// second move over the same button repaints nothing. Pixel drivers only
+/// (needs button bounds), and a client-side title bar, so no TUI runner.
+#[allow(dead_code)] // pixel runners only; the TUI runner cannot name it
+pub fn title_bar_hover_repaints_once<
+    D: ConformanceDriver + DriverInput + quadraui::testing::PixelClickConformance,
+>(
+    d: &mut D,
+) {
+    let undo = d.find_bounds("Undo").expect("the title row paints Undo");
+    let (x, y) = (undo.x + undo.width / 2.0, undo.y + undo.height / 2.0);
+    assert_eq!(
+        d.mouse_move(x, y),
+        quadraui::Reaction::Redraw,
+        "entering a title button should repaint to highlight it"
+    );
+    assert_ne!(
+        d.mouse_move(x + 1.0, y),
+        quadraui::Reaction::Redraw,
+        "moving within the same button should not repaint"
+    );
+}

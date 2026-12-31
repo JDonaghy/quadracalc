@@ -56,11 +56,23 @@ use std::collections::BTreeSet;
 /// neither go stale (an entry that becomes registered fails) nor paper
 /// over a silent dead-code risk (an entry with no reference at all
 /// fails).
-const EXCLUDED: &[(&str, &str, &str)] = &[(
-    "conformance_tui.rs",
-    "title_bar_icon_row_undoes_an_edit",
-    "a terminal has no client-side title bar row to hold the icon buttons",
-)];
+const EXCLUDED: &[(&str, &str, &str)] = &[
+    (
+        "conformance_tui.rs",
+        "title_bar_icon_row_undoes_an_edit",
+        "a terminal has no client-side title bar row to hold the icon buttons",
+    ),
+    (
+        "conformance_tui.rs",
+        "title_bar_keyboard_reaches_undo",
+        "a terminal has no client-side title bar row to hold the icon buttons",
+    ),
+    (
+        "conformance_tui.rs",
+        "title_bar_hover_repaints_once",
+        "a terminal has no client-side title bar row to hold the icon buttons",
+    ),
+];
 
 const MOD_RS: &str = include_str!("conformance/mod.rs");
 const TUI_RS: &str = include_str!("conformance_tui.rs");
